@@ -1,0 +1,19 @@
+name: Supabase Keep-Alive
+
+on:
+  schedule:
+    # Ping every 3 days at 06:00 UTC so the free Supabase project stays active
+    - cron: "0 6 */3 * *"
+  workflow_dispatch:
+
+jobs:
+  ping-health:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Portinel health endpoint
+        run: |
+          status=$(curl -sS -o /tmp/health.json -w "%{http_code}" https://portinel.haydarkadioglu.com/api/health)
+          echo "HTTP status: $status"
+          cat /tmp/health.json || true
+          echo ""
+          test "$status" -ge 200 -a "$status" -lt 400

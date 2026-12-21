@@ -23,7 +23,7 @@ export function ScanRowActions({ id, target, scanTypes }: { id: string; target: 
     <div className="flex items-center justify-end gap-1.5">
       <Link
         href={`/dashboard/scans/new?target=${encodeURIComponent(target)}&types=${encodeURIComponent(scanTypes.join(","))}`}
-        className="rounded-md border border-line px-2 py-1 text-[0.7rem] text-muted transition hover:border-brand/50 hover:text-brand"
+        className="whitespace-nowrap rounded-md border border-line px-2 py-1 text-[0.7rem] text-muted transition hover:border-brand/50 hover:text-brand"
         title="Re-run scan"
       >
         Re-run
@@ -32,7 +32,7 @@ export function ScanRowActions({ id, target, scanTypes }: { id: string; target: 
         type="button"
         disabled={busy}
         onClick={remove}
-        className="rounded-md border border-line px-2 py-1 text-[0.7rem] text-muted transition hover:border-danger/50 hover:text-danger disabled:opacity-50"
+        className="whitespace-nowrap rounded-md border border-line px-2 py-1 text-[0.7rem] text-muted transition hover:border-danger/50 hover:text-danger disabled:opacity-50"
         title="Delete scan"
       >
         {busy ? "…" : "Delete"}

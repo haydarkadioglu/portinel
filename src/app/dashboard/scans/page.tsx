@@ -92,7 +92,7 @@ export default async function HistoryPage({
                     ) : "—"}
                   </td>
                   <td className="px-4 py-3 text-muted">{r.openPortCount}</td>
-                  <td className="px-4 py-3 text-muted">{timeAgo(r.createdAt)}</td>
+                  <td className="whitespace-nowrap px-4 py-3 text-muted">{timeAgo(r.createdAt)}</td>
                   <td className="px-4 py-3">
                     <ScanRowActions id={r.id} target={r.target} scanTypes={r.scanTypes} />
                   </td>

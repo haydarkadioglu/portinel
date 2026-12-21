@@ -1679,6 +1679,42 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
       findings.push(makeFinding("medium", "ssl", "Self-signed certificate", "The certificate is not issued by a trusted CA.", "Replace with a certificate from a trusted CA (Let's Encrypt, etc.).", `Subject CN=${s.subjectCN}, Issuer CN=${s.issuerCN}`, undefined, undefined, tlsMethod));
     if (s.tlsVersion === "TLSv1" || s.tlsVersion === "TLSv1.1")
       findings.push(makeFinding("high", "ssl", `Deprecated TLS version (${s.tlsVersion})`, `The server negotiated ${s.tlsVersion}, which has known weaknesses (BEAST, POODLE).`, "Disable TLS 1.0/1.1 and require TLS 1.2+.", `Negotiated: ${s.tlsVersion} / ${s.cipherName}`, "Weakens transport confidentiality against downgrade and padding-oracle attacks.", undefined, tlsMethod));
+
+    // Hostname mismatch check (skip bare IP targets).
+    const isIpHost = /^(\d{1,3}\.){3}\d{1,3}$/.test(s.host) || s.host.includes(":");
+    if (!isIpHost && s.host) {
+      const hostLower = s.host.toLowerCase();
+      const candidates = [s.subjectCN, ...s.san].filter(Boolean).map((c) => c.toLowerCase().replace(/^ip address:/, "").trim());
+      const matches = candidates.some((pattern) => {
+        if (pattern === hostLower) return true;
+        if (pattern.startsWith("*.")) {
+          const suffix = pattern.slice(1); // ".example.com"
+          if (!hostLower.endsWith(suffix)) return false;
+          const sub = hostLower.slice(0, -suffix.length);
+          return sub.length > 0 && !sub.includes(".");
+        }
+        return false;
+      });
+      if (!matches) {
+        const listed = Array.from(new Set(candidates)).slice(0, 6).join(", ") || "none";
+        s.weakConfigs.push(`Hostname mismatch (${s.host} not in cert CN/SAN)`);
+        s.score = Math.max(0, s.score - 20);
+        s.grade = gradeFromScore(s.score);
+        findings.push(
+          makeFinding(
+            "high",
+            "ssl",
+            `TLS certificate hostname mismatch (${s.host})`,
+            `The certificate presented on ${s.host}:${s.port} is issued for ${listed}, which does not match ${s.host}. Browsers and strict TLS clients will reject connections.`,
+            `Issue and install a TLS certificate whose Subject Alternative Name (SAN) includes ${s.host} (or a matching wildcard).`,
+            `Host: ${s.host} | CN: ${s.subjectCN} | SAN: ${s.san.join(", ") || "none"}`,
+            "Breaks certificate verification and exposes users to phishing or MITM warnings/bypass behavior.",
+            7.4,
+            `Completed a TLS handshake to ${s.host}:${s.port} (SNI=${s.host}) and verified the requested hostname against the peer certificate's Subject CN and SAN entries (RFC 6125).`,
+          ),
+        );
+      }
+    }
   }
 
   // HTTP security header findings
