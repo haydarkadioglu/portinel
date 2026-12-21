@@ -89,7 +89,7 @@ export default function LandingPage() {
       <section id="modules" className="border-y border-line bg-surface/40">
         <div className="mx-auto max-w-6xl px-6 py-20">
           <SectionHeading
-            eyebrow="13 scan modules"
+            eyebrow={`${SCAN_TYPE_OPTIONS.length} scan modules`}
             title="Comprehensive, composable reconnaissance"
             subtitle="Run one module or chain them into a deep scan. Each adds a layer of intelligence."
           />

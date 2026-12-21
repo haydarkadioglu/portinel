@@ -22,6 +22,11 @@ export function ApiKeys() {
   const [creating, setCreating] = useState(false);
   const [newKey, setNewKey] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [origin, setOrigin] = useState("https://portinel.haydarkadioglu.com");
+
+  useEffect(() => {
+    setOrigin(window.location.origin);
+  }, []);
 
   useEffect(() => {
     fetch("/api/api-keys")
@@ -103,7 +108,7 @@ export function ApiKeys() {
 
       <div className="rounded-lg border border-line bg-black/20 p-4 font-mono text-xs text-muted">
         <div className="mb-1 font-sans text-xs font-semibold text-ink">Example usage:</div>
-        curl -X POST https://portinel.io/api/v1/scans \<br />
+        curl -X POST {origin}/api/v1/scans \<br />
         &nbsp;&nbsp;-H &quot;X-API-Key: YOUR_KEY&quot; \<br />
         &nbsp;&nbsp;-H &quot;Content-Type: application/json&quot; \<br />
         &nbsp;&nbsp;-d &apos;&#123;&quot;target&quot;:&quot;example.com&quot;,&quot;scanTypes&quot;:[&quot;quick&quot;]&#125;&apos;

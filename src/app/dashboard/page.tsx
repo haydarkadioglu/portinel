@@ -41,7 +41,7 @@ export default async function OverviewPage() {
   const timelineItems = records.slice(0, 6).map((r) => ({
     time: timeAgo(r.createdAt),
     title: `${r.target}`,
-    desc: `${r.scanTypes.length} modules · grade ${r.grade ?? "—"}`,
+    desc: `${r.scanTypes.length} module${r.scanTypes.length === 1 ? "" : "s"} · grade ${r.grade ?? "—"}`,
     tone: r.status === "failed" ? "#f43f5e" : riskColor(r.riskScore ?? 100),
   }));
 

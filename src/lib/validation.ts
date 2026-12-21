@@ -182,7 +182,7 @@ export const SCAN_TYPE_OPTIONS: {
 }[] = [
   { id: "quick", label: "Quick Scan", description: "Top 20 ports + HTTP, DNS, SSL", icon: "⚡" },
   { id: "deep", label: "Deep Scan", description: "Everything — ports, SSL, DNS, WHOIS, subdomains", icon: "🔬" },
-  { id: "stealth", label: "Stealth Scan", description: "Slow, low-concurrency port probing", icon: "🥷" },
+  { id: "stealth", label: "Stealth Scan", description: "Slow, low-concurrency port probing", icon: "👻" },
   { id: "service", label: "Service Detection", description: "Banner grabbing & versioning", icon: "🧩" },
   { id: "os", label: "OS Detection", description: "Heuristic host fingerprinting", icon: "🖥️" },
   { id: "ssl", label: "SSL Analysis", description: "Certificates, ciphers, TLS versions", icon: "🔒" },

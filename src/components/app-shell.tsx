@@ -85,7 +85,7 @@ export function AppShell({
         <div className="m-3 rounded-xl border border-line bg-gradient-to-br from-brand/[0.08] to-accent/[0.05] p-4">
           <div className="text-xs font-semibold text-ink">Portinel {user.plan}</div>
           <p className="mt-1 text-[0.7rem] leading-relaxed text-muted">
-            {user.scanCount} scans run. Need higher limits?
+            {user.scanCount} completed scan{user.scanCount === 1 ? "" : "s"}. Need higher limits?
           </p>
           <Link href="/dashboard/settings" className="mt-2 inline-block text-[0.7rem] font-semibold text-brand">
             Manage plan →
