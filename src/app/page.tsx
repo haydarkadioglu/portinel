@@ -38,7 +38,7 @@ export default function LandingPage() {
             <span className="text-gradient">elevated to intelligence.</span>
           </h1>
           <p className="mx-auto mt-6 max-w-xl text-lg text-muted">
-            Scan IPs, domains and CIDR ranges across 13 modules. Discover open
+            Scan IPs, domains and CIDR ranges across {SCAN_TYPE_OPTIONS.length} modules. Discover open
             ports, TLS weaknesses, exposed services and misconfigurations — then
             let AI prioritize the risks that matter.
           </p>
