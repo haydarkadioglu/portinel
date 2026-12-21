@@ -44,6 +44,7 @@ export interface Finding {
     | "tech";
   description: string;
   evidence?: string;
+  detectionMethod?: string; // exact probe/check that produced this finding
   recommendation: string;
   impact?: string;
   cvss?: number; // estimated CVSS v3 base score (0-10)

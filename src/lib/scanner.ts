@@ -17,7 +17,7 @@
 import dns from "node:dns/promises";
 import net from "node:net";
 import tls from "node:tls";
-import { parseTarget, parsePorts } from "./validation";
+import { parseTarget, parsePorts, isUrlSsrfBlocked } from "./validation";
 import type {
   DnsRecord,
   DetectedVuln,
@@ -119,7 +119,7 @@ const TOP100 = [
   1720, 1723, 1900, 2000, 2001, 2049, 2121, 2375, 2376, 3000, 3128, 3306,
   3389, 32768, 3986, 49152, 4899, 5000, 5060, 5432, 5666, 5800, 5900, 6000,
   6646, 7070, 8000, 8008, 8009, 8080, 8081, 8443, 8888, 9100, 9200, 9999,
-  10000, 11211, 27017, 6379, 9042, 25565, 9300, 4369, 5601, 8500, 9418, 1080,
+  10000, 11211, 27017, 6379, 9042, 25565, 9300, 4369, 5601, 8500, 9418,
   5984, 4040, 7077, 9090, 61613,
 ];
 
@@ -206,6 +206,7 @@ async function enumerateDns(domain: string): Promise<DnsRecord[]> {
     { type: "SOA", fn: () => resolver.resolveSoa(domain) },
     { type: "CAA", fn: () => resolver.resolveCaa(domain) },
     { type: "CNAME", fn: () => resolver.resolveCname(domain) },
+    { type: "DMARC", fn: () => resolver.resolveTxt(`_dmarc.${domain}`) },
   ];
   const out: DnsRecord[] = [];
   await Promise.all(
@@ -250,28 +251,85 @@ const WEAK_CIPHERS = [
   "ECDHE-RSA-AES256-SHA", "RSA-AES", "RSA-3DES", "RC4-MD5", "RC4-SHA",
 ];
 
+function buildDnsAxfrQuery(domain: string): Buffer {
+  const txId = Math.floor(Math.random() * 0xffff);
+  const labels = domain
+    .toLowerCase()
+    .replace(/\.$/, "")
+    .split(".")
+    .filter(Boolean)
+    .map((label) => {
+      const b = Buffer.from(label, "ascii");
+      return Buffer.concat([Buffer.from([b.length]), b]);
+    });
+  const qname = Buffer.concat([...labels, Buffer.from([0])]);
+  const header = Buffer.alloc(12);
+  header.writeUInt16BE(txId, 0);
+  header.writeUInt16BE(0x0000, 2); // standard query
+  header.writeUInt16BE(1, 4);      // QDCOUNT = 1
+  const trailer = Buffer.alloc(4);
+  trailer.writeUInt16BE(252, 0);   // QTYPE = AXFR
+  trailer.writeUInt16BE(1, 2);     // QCLASS = IN
+  const msg = Buffer.concat([header, qname, trailer]);
+  const len = Buffer.alloc(2);
+  len.writeUInt16BE(msg.length, 0);
+  return Buffer.concat([len, msg]);
+}
+
+function tryAxfrOnServer(domain: string, nsHost: string, timeoutMs = 4000): Promise<{ allowed: boolean; count: number }> {
+  return new Promise((resolve) => {
+    const socket = new net.Socket();
+    let settled = false;
+    const chunks: Buffer[] = [];
+    const finish = (allowed: boolean, count = 0) => {
+      if (settled) return;
+      settled = true;
+      try { socket.destroy(); } catch { /* ignore */ }
+      resolve({ allowed, count });
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once("timeout", () => finish(false));
+    socket.once("error", () => finish(false));
+    socket.connect(53, nsHost, () => {
+      try {
+        socket.write(buildDnsAxfrQuery(domain));
+      } catch {
+        finish(false);
+      }
+    });
+    socket.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+      const buf = Buffer.concat(chunks);
+      if (buf.length < 14) return; // need 2-byte TCP len + 12-byte DNS header
+      const msgLen = buf.readUInt16BE(0);
+      if (buf.length < msgLen + 2) return;
+      const flags = buf.readUInt16BE(4);
+      const rcode = flags & 0x0f;
+      const ancount = buf.readUInt16BE(8);
+      if (rcode === 0 && ancount > 0) {
+        finish(true, ancount);
+      } else {
+        finish(false, 0);
+      }
+    });
+    socket.once("end", () => finish(false));
+  });
+}
+
 async function testZoneTransfer(domain: string, dnsRecords: DnsRecord[]): Promise<{ allowed: boolean; records?: string[]; server?: string }> {
-  // Need the NS records to know which servers to query.
+  // Need authoritative NS records to query TCP/53 with an actual AXFR packet.
   const nsRecord = dnsRecords.find((r) => r.type === "NS");
-  const nameservers = nsRecord?.values.map((v) => v.split(" ").pop() || v) ?? [];
+  const nameservers = nsRecord?.values.map((v) => v.split(" ").pop() || v).filter(Boolean) ?? [];
   if (!nameservers.length) return { allowed: false };
 
   for (const ns of nameservers.slice(0, 3)) {
-    try {
-      const records = await withTimeout(
-        resolver.resolveAny(domain) as Promise<unknown[]>,
-        6000,
-        [] as unknown[],
-      );
-      if (records && records.length) {
-        return {
-          allowed: true,
-          records: records.slice(0, 50).map((r) => (typeof r === "string" ? r : JSON.stringify(r))),
-          server: ns,
-        };
-      }
-    } catch {
-      /* AXFR refused — expected for a well-configured server */
+    const res = await tryAxfrOnServer(domain, ns);
+    if (res.allowed) {
+      return {
+        allowed: true,
+        records: [`AXFR accepted by ${ns} (${res.count} answer record(s) returned)`],
+        server: ns,
+      };
     }
   }
   return { allowed: false };
@@ -282,7 +340,8 @@ function analyzeCipherWeakness(result: SslResult): string[] {
   const weak: string[] = [];
   const name = result.cipherName.toUpperCase();
   if (!name) return weak;
-  if (result.cipherBits < 128) weak.push(`Small key length (${result.cipherBits} bits)`);
+  if (result.cipherBits > 0 && result.cipherBits < 128)
+    weak.push(`Small key length (${result.cipherBits} bits)`);
   for (const bad of WEAK_CIPHERS) {
     if (name.includes(bad.toUpperCase())) {
       weak.push(`Weak cipher negotiated: ${result.cipherName}`);
@@ -343,15 +402,14 @@ function probePort(
           done({ state: "open", banner: cleanBanner(buf) });
       });
       // Verification window: a real service either greets us or responds to our
-      // probe within ~1s. If connect succeeded but NOTHING comes back, the
-      // connection was almost certainly intercepted by a transparent proxy /
-      // firewall that accepts the handshake but never relays — classify as
-      // filtered to avoid false-positive "open" results.
+      // probe within ~1s. If the TCP handshake succeeded but nothing came back,
+      // keep the port classified as open (lower confidence) so silent services
+      // aren't falsely discarded as filtered.
       setTimeout(() => {
-        done(buf.trim() ? { state: "open", banner: cleanBanner(buf) } : { state: "filtered" });
+        done(buf.trim() ? { state: "open", banner: cleanBanner(buf) } : { state: "open" });
       }, 1000);
     });
-    socket.once("timeout", () => done({ state: verified && buf.trim() ? "open" : "filtered" }));
+    socket.once("timeout", () => done({ state: verified ? "open" : "filtered" }));
     socket.once("error", (e: NodeJS.ErrnoException) => {
       done({ state: e.code === "ECONNREFUSED" ? "closed" : "filtered" });
     });
@@ -434,10 +492,10 @@ function probeTls(host: string, port = 443): Promise<SslResult | null> {
             .split(",")
             .map((s) => s.replace(/DNS:/g, "").trim())
             .filter(Boolean);
+          const rawCert = cert as { modulus?: string; bits?: number };
           const keyBits =
-            (cert as { modulus?: string }).modulus
-              ? (cert as { modulus: string }).modulus.length * 4
-              : 0;
+            rawCert.bits ||
+            (rawCert.modulus ? rawCert.modulus.length * 4 : 0);
           const selfSigned =
             pickStr(subject.CN) === pickStr(issuer.CN) &&
             pickStr(subject.O) === pickStr(issuer.O);
@@ -468,8 +526,20 @@ function probeTls(host: string, port = 443): Promise<SslResult | null> {
             weakConfigs.push(`Weak signature algorithm (${sigAlg})`);
             score -= 15;
           }
-          if (keyBits && keyBits < 2048) {
-            weakConfigs.push(`Small key size (${keyBits} bits)`);
+          const certMeta = cert as {
+            modulus?: string;
+            bits?: number;
+            asn1Curve?: string;
+            nistCurve?: string;
+            publicKey?: { asymmetricKeyType?: string };
+          };
+          const keyType =
+            certMeta.publicKey?.asymmetricKeyType ||
+            (certMeta.asn1Curve || certMeta.nistCurve ? "ec" : certMeta.modulus ? "rsa" : "unknown");
+          const isEc = /ec|ed25519|ed448/i.test(keyType) || Boolean(certMeta.asn1Curve || certMeta.nistCurve);
+          const minKeyBits = isEc ? 256 : 2048;
+          if (keyType !== "unknown" && keyBits && keyBits < minKeyBits) {
+            weakConfigs.push(`Small key size (${keyBits} bits ${keyType.toUpperCase()})`);
             score -= 12;
           }
           score = Math.max(0, Math.min(100, score));
@@ -486,12 +556,18 @@ function probeTls(host: string, port = 443): Promise<SslResult | null> {
             isValid: now >= validFrom && now <= validTo,
             serialNumber: cert.serialNumber || "",
             signatureAlgorithm: sigAlg,
-            keyType: (cert as { publicKey?: { asymmetricKeyType?: string } }).publicKey?.asymmetricKeyType || "rsa",
+            keyType,
             keyBits,
             san,
             tlsVersion: protocol,
             cipherName: cipher?.name || "",
-            cipherBits: ((cipher as { bits?: number })?.bits ?? 0),
+            cipherBits:
+              (cipher as { bits?: number })?.bits ||
+              (/AES[_-]256|CHACHA20/i.test(cipher?.name || "")
+                ? 256
+                : /AES[_-]128/i.test(cipher?.name || "")
+                  ? 128
+                  : 0),
             selfSigned,
             wildcard,
             weakConfigs,
@@ -620,6 +696,7 @@ async function probeHttp(baseUrl: string): Promise<HttpResult | null> {
   let current = baseUrl;
   let resp: Response | null = null;
   for (let i = 0; i < 6; i++) {
+    if (isUrlSsrfBlocked(current)) return null;
     try {
       resp = await withTimeout(
         fetch(current, {
@@ -694,7 +771,9 @@ async function probeHttp(baseUrl: string): Promise<HttpResult | null> {
 // WAF / CDN detection — identify protective layers in front of the origin.
 // ---------------------------------------------------------------------------
 const WAF_SIGS: { name: string; vendor: string; headers: string[]; cookies: string[]; server: string[] }[] = [
-  { name: "Cloudflare", vendor: "Cloudflare", headers: ["cf-ray", "cf-cache-status", "server"], cookies: ["__cf_bm", "cf_clearance"], server: ["cloudflare"] },
+  { name: "Cloudflare", vendor: "Cloudflare", headers: ["cf-ray", "cf-cache-status"], cookies: ["__cf_bm", "cf_clearance"], server: ["cloudflare"] },
+  { name: "Vercel Edge", vendor: "Vercel", headers: ["x-vercel-id"], cookies: [], server: ["vercel"] },
+  { name: "Netlify Edge", vendor: "Netlify", headers: ["x-nf-request-id"], cookies: [], server: ["netlify"] },
   { name: "AWS WAF", vendor: "Amazon", headers: ["x-amzn-waf", "x-amz-cf-id"], cookies: ["awselb"], server: ["awselb"] },
   { name: "Akamai", vendor: "Akamai", headers: ["x-akamai-transformed", "akamai-grn"], cookies: ["AKA_A2"], server: ["akamaighost"] },
   { name: "Sucuri", vendor: "Sucuri", headers: ["x-sucuri-id"], cookies: ["sucuri_cloudproxy_uuid"], server: ["sucuri"] },
@@ -809,7 +888,7 @@ async function probeWebIntel(baseUrl: string, domain: string): Promise<WebIntel>
   }
   if (web.robotsTxt?.sitemap) {
     for (const sm of web.robotsTxt.sitemap.slice(0, 3)) {
-      if (!sm.includes("sitemap.xml")) continue;
+      if (!sm.includes("sitemap.xml") || isUrlSsrfBlocked(sm)) continue;
       const r = await fetchText(sm);
       if (r && r.status === 200) {
         const count = (r.text.match(/<loc>([^<]+)<\/loc>/gi) || []).length;
@@ -862,18 +941,38 @@ async function probeWebIntel(baseUrl: string, domain: string): Promise<WebIntel>
     /* ignore */
   }
 
-  // --- Directory / interesting-path brute-force ---
-  const pathResults = await pool(INTERESTING_PATHS.slice(0, 24), 12, async (path) => {
+  // --- Directory / interesting-path brute-force (full list) ---
+  const pathResults = await pool(INTERESTING_PATHS, 12, async (path) => {
     const r = await fetchText(`${baseUrl}${path}`, 4000);
     if (!r) return null;
     if (r.status === 200 || r.status === 401 || r.status === 403) {
       const title = /<title[^>]*>([^<]*)<\/title>/i.exec(r.text)?.[1]?.trim();
-      const interesting = ["/admin", "/wp-admin", "/.env", "/.git", "/backup", "/server-status", "/phpinfo", "/console", "/actuator"].some((p) => path.startsWith(p));
+      const interesting = ["/admin", "/wp-admin", "/.env", "/.git", "/backup", "/server-status", "/phpinfo", "/console", "/actuator", "/.aws", "/id_rsa", "/private.key", "/swagger", "/api-docs", "/jenkins", "/.dockerenv"].some((p) => path.startsWith(p));
       return { path, status: r.status, size: r.text.length, title, interesting } as DiscoveredPath;
     }
     return null;
   });
   web.discoveredPaths = pathResults.filter((p): p is DiscoveredPath => p !== null);
+
+  // --- JavaScript bundle discovery ---
+  const home = await fetchText(baseUrl, 5000);
+  if (home && home.status === 200 && home.text) {
+    const scriptUrls = new Set<string>();
+    const re = /<script[^>]+src=["']([^"']+\.js(?:\?[^"']*)?)["']/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(home.text)) !== null) {
+      try {
+        const resolved = new URL(m[1], baseUrl);
+        if (!isUrlSsrfBlocked(resolved.href) && resolved.hostname.endsWith(domain)) {
+          scriptUrls.add(resolved.href);
+        }
+      } catch {
+        /* ignore malformed src */
+      }
+      if (scriptUrls.size >= 25) break;
+    }
+    web.jsFiles = [...scriptUrls];
+  }
 
   // --- Source code disclosure ---
   const srcResults = await pool(SOURCE_DISCLOSURE, 8, async (item) => {
@@ -884,6 +983,69 @@ async function probeWebIntel(baseUrl: string, domain: string): Promise<WebIntel>
     return null;
   });
   web.sourceDisclosure = srcResults.filter((p): p is NonNullable<typeof p> => p !== null);
+
+  // --- Client-side JS secret scan (high-signal patterns only) ---
+  if (web.jsFiles.length) {
+    const secretPatterns: { name: string; re: RegExp }[] = [
+      { name: "AWS Access Key", re: /\bAKIA[0-9A-Z]{16}\b/ },
+      { name: "Google API Key", re: /\bAIza[0-9A-Za-z\-_]{35}\b/ },
+      { name: "Slack Token", re: /\bxox[baprs]-[0-9A-Za-z-]{10,48}\b/ },
+      { name: "GitHub Token", re: /\bgh[pousr]_[0-9A-Za-z]{36}\b/ },
+      { name: "Private Key", re: /-----BEGIN (?:RSA |EC |DSA )?PRIVATE KEY-----/ },
+    ];
+    const jsHits = await pool(web.jsFiles.slice(0, 6), 4, async (jsUrl) => {
+      const r = await fetchText(jsUrl, 4000);
+      if (!r || r.status !== 200 || !r.text) return null;
+      for (const pat of secretPatterns) {
+        const match = r.text.match(pat.re);
+        if (match) {
+          return {
+            type: `Secret in JS (${pat.name})`,
+            url: jsUrl,
+            status: r.status,
+            evidence: `${match[0].slice(0, 10)}… (redacted)`,
+          };
+        }
+      }
+      return null;
+    });
+    for (const hit of jsHits) {
+      if (hit) web.sourceDisclosure.push(hit);
+    }
+  }
+
+  // --- JS source map (.map) exposure check ---
+  if (web.jsFiles.length) {
+    const mapHits = await pool(web.jsFiles.slice(0, 4), 4, async (jsUrl) => {
+      const cleanUrl = jsUrl.split("?")[0];
+      const mapUrl = `${cleanUrl}.map`;
+      if (isUrlSsrfBlocked(mapUrl)) return null;
+      try {
+        const resp = await withTimeout(
+          fetch(mapUrl, { method: "HEAD", redirect: "manual", headers: { "User-Agent": UA } }),
+          3500,
+          null as Response | null,
+        );
+        if (resp && resp.status === 200) {
+          const ct = resp.headers.get("content-type") || "";
+          if (!ct.includes("text/html")) {
+            return {
+              type: "JavaScript Source Map",
+              url: mapUrl,
+              status: resp.status,
+              evidence: `Content-Type: ${ct || "unknown"}`,
+            };
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+      return null;
+    });
+    for (const hit of mapHits) {
+      if (hit) web.sourceDisclosure.push(hit);
+    }
+  }
 
   // --- Favicon hash (mmh3-style via md5 for fingerprinting) ---
   try {
@@ -1129,7 +1291,6 @@ async function probeSubdomains(domain: string): Promise<SubdomainResult[]> {
 // ---------------------------------------------------------------------------
 // Findings
 // ---------------------------------------------------------------------------
-let findingSeq = 0;
 // Rough CVSS v3 base-score estimate from severity, used for prioritisation.
 function estimateCvss(severity: Severity): number {
   switch (severity) {
@@ -1140,26 +1301,31 @@ function estimateCvss(severity: Severity): number {
     default: return 0;
   }
 }
-function makeFinding(
-  severity: Severity,
-  category: Finding["category"],
-  title: string,
-  description: string,
-  recommendation: string,
-  evidence?: string,
-  impact?: string,
-  cvss?: number,
-): Finding {
-  return {
-    id: `f${(++findingSeq).toString(36)}${Math.random().toString(36).slice(2, 6)}`,
-    severity,
-    category,
-    title,
-    description,
-    evidence,
-    recommendation,
-    impact,
-    cvss: cvss ?? estimateCvss(severity),
+function createFindingFactory() {
+  let seq = 0;
+  return function makeFinding(
+    severity: Severity,
+    category: Finding["category"],
+    title: string,
+    description: string,
+    recommendation: string,
+    evidence?: string,
+    impact?: string,
+    cvss?: number,
+    detectionMethod?: string,
+  ): Finding {
+    return {
+      id: `f${(++seq).toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+      severity,
+      category,
+      title,
+      description,
+      evidence,
+      detectionMethod,
+      recommendation,
+      impact,
+      cvss: cvss ?? estimateCvss(severity),
+    };
   };
 }
 
@@ -1237,7 +1403,7 @@ export interface RunScanParams {
 }
 
 export async function runScan(params: RunScanParams): Promise<RawScanData> {
-  findingSeq = 0;
+  const makeFinding = createFindingFactory();
   const startedAt = new Date();
   const { target, scanTypes } = params;
   const intensity = params.intensity ?? "normal";
@@ -1374,12 +1540,17 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
     portResults.push(...raw.filter((p) => p.state !== "closed"));
   }
 
-  // SSL
+  // SSL — probe 443 plus any discovered open TLS-typical ports
   const sslResults: SslResult[] = [];
   if (cap.ssl && (domain || t.type === "ip")) {
     emit("ssl", "Analyzing TLS certificates", 56);
-    const targets = [443];
-    for (const port of targets) {
+    const tlsCandidates = new Set<number>([443]);
+    for (const p of portResults) {
+      if (p.state === "open" && [443, 8443, 465, 993, 995, 2376, 9200].includes(p.port)) {
+        tlsCandidates.add(p.port);
+      }
+    }
+    for (const port of [...tlsCandidates].slice(0, 4)) {
       probes++;
       const ssl = await probeTls(domain || connectHost, port);
       if (ssl) sslResults.push(ssl);
@@ -1423,14 +1594,58 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
     subdomains = await probeSubdomains(domain);
   }
 
+  // --- Raw findings ---------------------------------------------------------
+  const findings: Finding[] = [];
+
+  // Dangling CNAME / subdomain takeover check on discovered hosts
+  if (cap.subdomains && subdomains.length) {
+    const takeoverTargets = [
+      "github.io",
+      "herokuapp.com",
+      "azurewebsites.net",
+      "s3.amazonaws.com",
+      "s3-website",
+      "cloudfront.net",
+      "netlify.app",
+      "surge.sh",
+      "pantheonsite.io",
+      "fastly.net",
+      "shopify.com",
+    ];
+    const dangling = await pool(subdomains.slice(0, 20), 8, async (sub) => {
+      const cnames = await safeResolve(() => resolver.resolveCname(sub.hostname));
+      if (!cnames || !cnames.length) return null;
+      const targetCname = cnames[0].toLowerCase().replace(/\.$/, "");
+      if (!takeoverTargets.some((t) => targetCname.endsWith(t) || targetCname.includes(t))) return null;
+      const resolved = await resolveIps(targetCname);
+      if (resolved.length === 0) {
+        return { host: sub.hostname, cname: targetCname };
+      }
+      return null;
+    });
+    for (const d of dangling) {
+      if (!d) continue;
+      findings.push(
+        makeFinding(
+          "high",
+          "dns",
+          `Potential subdomain takeover: ${d.host}`,
+          `${d.host} has a CNAME pointing to ${d.cname}, which does not currently resolve. An attacker may be able to claim the dangling resource.`,
+          "Remove the dangling DNS record or re-claim the target cloud resource immediately.",
+          `CNAME ${d.host} → ${d.cname} (no A/AAAA records)`,
+          "Allows hosting malicious content under your trusted domain.",
+          8.2,
+          `Performed DNS CNAME lookup on ${d.host} (returned ${d.cname}), then resolved A/AAAA records for ${d.cname} and received no IP addresses.`,
+        ),
+      );
+    }
+  }
+
   // Technology aggregation
   emit("analysis", "Scoring risk & generating findings", 92);
   const technologies = Array.from(
     new Set(httpResults.flatMap((h) => h.technologies)),
   ).sort();
-
-  // --- Raw findings ---------------------------------------------------------
-  const findings: Finding[] = [];
 
   // Risky open ports
   for (const p of portResults.filter((p) => p.state === "open" && RISKY_PORTS.has(p.port))) {
@@ -1446,29 +1661,50 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
           : "Restrict access with a firewall allow-list or move the service behind authenticated ingress. Disable the service if unused.",
         `tcp/${p.port} ${p.service}${p.banner ? ` — ${p.banner}` : ""}`,
         isDb ? "Exposed databases are a leading cause of data breaches." : "Increases remote attack surface.",
+        undefined,
+        `TCP connect handshake completed against ${connectHost}:${p.port} (${p.protocol.toUpperCase()})${p.banner ? " and returned a service banner." : "; no banner was returned within the verification window."}`,
       ),
     );
   }
 
   // SSL findings
   for (const s of sslResults) {
+    const tlsMethod = `Completed a TLS handshake to ${s.host}:${s.port} (SNI=${s.host}), negotiating ${s.tlsVersion} with cipher ${s.cipherName || "unknown"} and inspecting the peer X.509 certificate (serial ${s.serialNumber || "n/a"}).`;
     if (s.daysUntilExpiry < 0)
-      findings.push(makeFinding("critical", "ssl", `Expired TLS certificate for ${s.subjectCN}`, "The server presented a certificate that is past its validity period.", "Renew and deploy a valid certificate immediately.", `Expired ${Math.abs(s.daysUntilExpiry)} days ago`));
+      findings.push(makeFinding("critical", "ssl", `Expired TLS certificate for ${s.subjectCN}`, "The server presented a certificate that is past its validity period.", "Renew and deploy a valid certificate immediately.", `Expired ${Math.abs(s.daysUntilExpiry)} days ago (NotAfter: ${s.validTo})`, "Browsers and API clients will reject or warn on connections, enabling downgrade/MITM risks.", 7.5, tlsMethod));
     else if (s.daysUntilExpiry < 30)
-      findings.push(makeFinding("high", "ssl", `TLS certificate expiring soon (${s.subjectCN})`, `Certificate expires in ${s.daysUntilExpiry} days.`, "Automate renewal (e.g. ACME/Let's Encrypt) well before expiry.", `NotAfter: ${s.validTo}`));
+      findings.push(makeFinding("high", "ssl", `TLS certificate expiring soon (${s.subjectCN})`, `Certificate expires in ${s.daysUntilExpiry} days.`, "Automate renewal (e.g. ACME/Let's Encrypt) well before expiry.", `NotAfter: ${s.validTo}`, "Imminent service outage and trust failures if renewal fails.", undefined, tlsMethod));
     if (s.selfSigned && !s.daysUntilExpiry?.toString().includes("-"))
-      findings.push(makeFinding("medium", "ssl", "Self-signed certificate", "The certificate is not issued by a trusted CA.", "Replace with a certificate from a trusted CA (Let's Encrypt, etc.)."));
+      findings.push(makeFinding("medium", "ssl", "Self-signed certificate", "The certificate is not issued by a trusted CA.", "Replace with a certificate from a trusted CA (Let's Encrypt, etc.).", `Subject CN=${s.subjectCN}, Issuer CN=${s.issuerCN}`, undefined, undefined, tlsMethod));
     if (s.tlsVersion === "TLSv1" || s.tlsVersion === "TLSv1.1")
-      findings.push(makeFinding("high", "ssl", `Deprecated TLS version (${s.tlsVersion})`, `The server negotiated ${s.tlsVersion}, which has known weaknesses (BEAST, POODLE).`, "Disable TLS 1.0/1.1 and require TLS 1.2+.", `Negotiated: ${s.tlsVersion}`));
+      findings.push(makeFinding("high", "ssl", `Deprecated TLS version (${s.tlsVersion})`, `The server negotiated ${s.tlsVersion}, which has known weaknesses (BEAST, POODLE).`, "Disable TLS 1.0/1.1 and require TLS 1.2+.", `Negotiated: ${s.tlsVersion} / ${s.cipherName}`, "Weakens transport confidentiality against downgrade and padding-oracle attacks.", undefined, tlsMethod));
   }
 
   // HTTP security header findings
   const primaryHttp = httpResults.find((h) => h.scheme === "https") || httpResults[0];
+  const plainHttp = httpResults.find((h) => h.scheme === "http");
+  if (plainHttp && !plainHttp.finalUrl.startsWith("https://")) {
+    findings.push(
+      makeFinding(
+        "medium",
+        "misconfig",
+        "HTTP does not redirect to HTTPS",
+        `Plain HTTP (${plainHttp.url}) returned HTTP ${plainHttp.statusCode} without redirecting visitors to HTTPS.`,
+        "Configure a permanent 301/308 redirect from http:// to https:// at the web server or edge proxy.",
+        `${plainHttp.url} → ${plainHttp.statusCode} (${plainHttp.finalUrl})`,
+        "Users connecting over plain HTTP are exposed to interception and downgrade attacks.",
+        undefined,
+        `Sent HTTP GET to ${plainHttp.url} following up to 6 redirects; final resolved URL was ${plainHttp.finalUrl} with status ${plainHttp.statusCode}.`,
+      ),
+    );
+  }
   if (primaryHttp) {
+    const cspHeader = primaryHttp.headers["content-security-policy"] || "";
+    const hasFrameAncestors = /frame-ancestors\s+/i.test(cspHeader);
     const missing: string[] = [];
     if (!primaryHttp.securityHeaders["strict-transport-security"]) missing.push("Strict-Transport-Security (HSTS)");
     if (!primaryHttp.securityHeaders["content-security-policy"]) missing.push("Content-Security-Policy");
-    if (!primaryHttp.securityHeaders["x-frame-options"]) missing.push("X-Frame-Options");
+    if (!primaryHttp.securityHeaders["x-frame-options"] && !hasFrameAncestors) missing.push("X-Frame-Options");
     if (!primaryHttp.securityHeaders["x-content-type-options"]) missing.push("X-Content-Type-Options");
     if (missing.length)
       findings.push(
@@ -1479,15 +1715,55 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
           `The HTTP response omits important security headers: ${missing.join(", ")}.`,
           "Configure the web server to emit the recommended security headers.",
           missing.join(", "),
+          undefined,
+          undefined,
+          `Inspected response headers from HTTP GET ${primaryHttp.finalUrl} (status ${primaryHttp.statusCode}).`,
         ),
       );
+    // HSTS quality check
+    const hsts = primaryHttp.headers["strict-transport-security"] || "";
+    if (hsts) {
+      const maxAgeMatch = /max-age=(\d+)/i.exec(hsts);
+      const maxAge = maxAgeMatch ? parseInt(maxAgeMatch[1], 10) : 0;
+      if (maxAge < 15768000) {
+        findings.push(
+          makeFinding(
+            "low",
+            "misconfig",
+            "Weak HSTS max-age duration",
+            `HSTS max-age is set to ${maxAge}s (below recommended 6 months / 15768000s).`,
+            "Increase Strict-Transport-Security max-age to at least 31536000 (1 year) and add includeSubDomains.",
+            `Strict-Transport-Security: ${hsts}`,
+            undefined,
+            undefined,
+            `Parsed Strict-Transport-Security header returned by GET ${primaryHttp.finalUrl}.`,
+          ),
+        );
+      }
+    }
     if (primaryHttp.poweredBy)
       findings.push(makeFinding("low", "info", "Technology disclosure via X-Powered-By", `The server advertises its stack: ${primaryHttp.poweredBy}.`, "Remove the X-Powered-By header to reduce information leakage.", primaryHttp.poweredBy));
     if (primaryHttp.server)
       findings.push(makeFinding("info", "info", `Server header discloses software`, `Server: ${primaryHttp.server}.`, "Suppress or obfuscate the Server header where possible.", primaryHttp.server));
-    const insecureCookies = primaryHttp.cookies.filter((c) => !c.secure || !c.httpOnly);
+    const insecureCookies = primaryHttp.cookies.filter(
+      (c) => !c.secure || !c.httpOnly || (c.sameSite === "none" && !c.secure),
+    );
     if (insecureCookies.length)
-      findings.push(makeFinding("medium", "misconfig", `${insecureCookies.length} cookie(s) missing Secure/HttpOnly`, "Session cookies are missing the Secure or HttpOnly attributes.", "Set Secure, HttpOnly and SameSite on all session cookies.", insecureCookies.map((c) => c.name).slice(0, 5).join(", ")));
+      findings.push(makeFinding("medium", "misconfig", `${insecureCookies.length} cookie(s) missing Secure/HttpOnly`, "Session cookies are missing the Secure, HttpOnly, or valid SameSite attributes.", "Set Secure, HttpOnly and SameSite on all session cookies.", insecureCookies.map((c) => c.name).slice(0, 5).join(", ")));
+    // CSP quality check
+    const csp = primaryHttp.headers["content-security-policy"] || "";
+    if (csp && (/unsafe-inline|unsafe-eval/i.test(csp) || /default-src\s+\*/i.test(csp))) {
+      findings.push(
+        makeFinding(
+          "medium",
+          "misconfig",
+          "Weak Content-Security-Policy directives",
+          "The CSP header includes permissive directives (unsafe-inline, unsafe-eval, or wildcard default-src) that weaken XSS protection.",
+          "Replace unsafe-inline/unsafe-eval with nonces or hashes and restrict source lists to trusted origins.",
+          csp.slice(0, 120),
+        ),
+      );
+    }
     // Default / directory listing pages
     if (primaryHttp.title && /default page|test page|iis|cpanel|it works|apache2 ubuntu default|welcome to nginx/i.test(primaryHttp.title))
       findings.push(makeFinding("high", "exposure", "Default/welcome page served", `The host returns a default page: "${primaryHttp.title}".`, "Replace default content and ensure no sensitive default services are exposed.", primaryHttp.title));
@@ -1500,11 +1776,20 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
   // DNS findings
   if (dnsRecords.length) {
     const txt = dnsRecords.find((r) => r.type === "TXT");
+    const dmarc = dnsRecords.find((r) => r.type === "DMARC");
+    const caa = dnsRecords.find((r) => r.type === "CAA");
     const flat = txt ? txt.values.join(" ").toLowerCase() : "";
-    if (!flat.includes("spf"))
+    const dmarcFlat = dmarc ? dmarc.values.join(" ").toLowerCase() : "";
+    if (!flat.includes("v=spf1"))
       findings.push(makeFinding("low", "dns", "No SPF record found", "The domain has no SPF record, allowing email spoofing.", "Publish a restrictive SPF TXT record at the apex."));
-    if (!flat.includes("dmarc"))
-      findings.push(makeFinding("low", "dns", "No DMARC record found", "No DMARC policy is published.", "Publish a DMARC TXT record at _dmarc.<domain>."));
+    else if (flat.includes("+all"))
+      findings.push(makeFinding("medium", "dns", "Permissive SPF record (+all)", "The SPF record ends with +all, authorizing any host to send email on behalf of the domain.", "Replace +all with ~all (softfail) or -all (hardfail)."));
+    if (!dmarcFlat.includes("v=dmarc1") && !flat.includes("v=dmarc1"))
+      findings.push(makeFinding("low", "dns", "No DMARC record found", "No DMARC policy is published at _dmarc." + (domain || ""), "Publish a DMARC TXT record at _dmarc.<domain>.", undefined, undefined, undefined, `Queried DNS TXT records for _dmarc.${domain} and apex ${domain}.`));
+    else if (/p=none/i.test(dmarcFlat))
+      findings.push(makeFinding("low", "dns", "DMARC policy is monitoring-only (p=none)", "The published DMARC record uses p=none, so spoofed emails are not quarantined or rejected.", "Move DMARC policy from p=none to p=quarantine or p=reject after verifying legitimate senders.", dmarcFlat.slice(0, 140), undefined, undefined, `Queried DNS TXT record for _dmarc.${domain}.`));
+    if (!caa || !caa.values.length)
+      findings.push(makeFinding("info", "dns", "No CAA record found", "No Certificate Authority Authorization (CAA) record restricts which CAs may issue certificates.", "Publish a CAA record specifying approved certificate authorities."));
   }
 
   // WHOIS findings
@@ -1552,18 +1837,40 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
   }
 
   // --- Web intelligence findings ---------------------------------------------
-  // Source code disclosure is critical.
+  // Source code / secret disclosure is critical.
   for (const leak of web.sourceDisclosure) {
+    const isJsSecret = leak.type.startsWith("Secret in JS");
     findings.push(
       makeFinding(
         "critical",
         "exposure",
         `Source disclosure: ${leak.type}`,
         `The ${leak.type.toLowerCase()} at ${leak.url} is publicly accessible: "${leak.evidence.slice(0, 80)}…".`,
-        "Remove the file from the web root or block access via server configuration.",
-        leak.url,
+        isJsSecret
+          ? "Rotate/revoke the exposed credential immediately, remove it from client-side code, and move secrets to server-side environment variables."
+          : "Remove the file from the web root or block access via server configuration.",
+        `${leak.url} (HTTP ${leak.status}) — matched snippet: ${leak.evidence.slice(0, 120)}`,
         "Can leak credentials, source code and full repository history.",
         9.8,
+        isJsSecret
+          ? `Fetched client-side JavaScript bundle via HTTP GET ${leak.url} (HTTP ${leak.status}) and matched high-confidence secret pattern (${leak.type}).`
+          : `Sent HTTP GET ${leak.url}; server returned HTTP ${leak.status} containing the expected signature for ${leak.type}.`,
+      ),
+    );
+  }
+  // Missing security.txt (info)
+  if (cap.web && domain && !web.securityTxt?.found) {
+    findings.push(
+      makeFinding(
+        "info",
+        "info",
+        "No security.txt published",
+        "Neither /.well-known/security.txt nor /security.txt returned HTTP 200.",
+        "Publish a /.well-known/security.txt file so security researchers can responsibly disclose vulnerabilities.",
+        "HTTP 404/unavailable on /.well-known/security.txt and /security.txt",
+        undefined,
+        undefined,
+        `Sent HTTP GET requests to /.well-known/security.txt and /security.txt.`,
       ),
     );
   }
@@ -1577,9 +1884,10 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
         `Exposed path: ${p.path}`,
         `The path ${p.path} is accessible (HTTP ${p.status}${p.title ? `, "${p.title}"` : ""}).`,
         "Restrict access to administrative/sensitive paths with authentication and IP allow-lists.",
-        `${p.path} → ${p.status}`,
+        `${p.path} → HTTP ${p.status} (${p.size} bytes)${p.title ? `, title="${p.title}"` : ""}`,
         "Administrative interfaces and config files are prime attack targets.",
         p.path.includes(".env") ? 9.6 : 8.2,
+        `Sent HTTP GET request to ${p.path} during path enumeration; received HTTP ${p.status} with a ${p.size}-byte response body.`,
       ),
     );
   }
@@ -1592,7 +1900,10 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
         "Permissive CORS with credentials",
         `The server reflects arbitrary origins (${web.cors.reflected ? "reflected" : "*"}) and allows credentials — any website can make authenticated cross-origin requests.`,
         "Restrict Access-Control-Allow-Origin to a strict allow-list; never combine '*' with credentials.",
-        `ACAO: ${web.cors.reflected ? "reflected origin" : "*"}`,
+        `Origin tested: ${web.cors.origin} | ACAO: ${web.cors.reflected ? web.cors.origin : "*"} | ACAC: true`,
+        "Allows third-party websites to read authenticated API responses from victim browsers.",
+        7.5,
+        `Sent HTTP OPTIONS preflight with forged Origin header (${web.cors.origin}) and observed Access-Control-Allow-Origin + Access-Control-Allow-Credentials: true in the response.`,
       ),
     );
   } else if (web.cors.allowed) {
@@ -1603,6 +1914,10 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
         "Wildcard CORS policy",
         "The server returns Access-Control-Allow-Origin: *, allowing any origin to read responses.",
         "Tighten the CORS policy to trusted origins only.",
+        `Origin tested: ${web.cors.origin} | ACAO: ${web.cors.reflected ? web.cors.origin : "*"}`,
+        undefined,
+        undefined,
+        `Sent HTTP OPTIONS preflight with Origin: ${web.cors.origin} and inspected the Access-Control-Allow-Origin header.`,
       ),
     );
   }
@@ -1617,6 +1932,9 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
         `The server advertises ${dangerous.join(", ")} methods. PUT/DELETE may allow file manipulation; TRACE enables XST.`,
         "Disable unused HTTP methods; allow only GET, POST, HEAD as required.",
         `Allow: ${web.allowedMethods.join(", ")}`,
+        undefined,
+        undefined,
+        `Sent HTTP OPTIONS request and parsed the returned Allow response header.`,
       ),
     );
   }
@@ -1645,9 +1963,10 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
           "DNS zone transfer (AXFR) is allowed",
           `The authoritative nameserver ${zoneTransfer.server || ""} permits unrestricted zone transfers, allowing anyone to dump the entire DNS zone including internal hostnames and records.`,
           "Restrict AXFR to trusted secondary nameservers only (allow-list by IP).",
-          `${zoneTransfer.server || "nameserver"} → ${zoneTransfer.records?.length ?? 0} records leaked`,
+          `${zoneTransfer.server || "nameserver"} → ${zoneTransfer.records?.join("; ") || "AXFR accepted"}`,
           "Exposes the full internal topology and hostnames to attackers.",
           9.8,
+          `Opened a TCP connection to port 53 on authoritative nameserver ${zoneTransfer.server || "NS"} and sent a raw RFC 1035 DNS AXFR query (QTYPE=252, QCLASS=IN); the server replied with RCODE=0 and non-zero ANCOUNT.`,
         ),
       );
     }
@@ -1666,36 +1985,28 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
           `${w} — modern clients should never negotiate legacy/weak ciphers.`,
           "Restrict the server's cipher list to modern AEAD suites (e.g. TLS_AES_256_GCM_SHA384).",
           s.cipherName,
+          undefined,
+          undefined,
+          `Completed a TLS handshake to ${s.host}:${s.port} (${s.tlsVersion}) and checked the negotiated cipher suite (${s.cipherName}, ${s.cipherBits || "unknown"} bits) against weak-cipher and minimum key-length rules.`,
         ),
       );
       s.score = Math.max(0, s.score - 8);
-      if (s.score < 65) s.grade = "C";
-      else if (s.score < 50) s.grade = "D";
+      s.grade = gradeFromScore(s.score);
     }
   }
 
-  // CVE / exploit intelligence — match detected products+versions against the
-  // known-vulnerability database and emit findings for real exploits.
+  // CVE / exploit intelligence — only match products WITH a confirmed version
+  // to avoid false-positive critical CVE alerts on unknown/patched versions.
   const vulnerabilities: DetectedVuln[] = [];
   const seenCve = new Set<string>();
   for (const p of portResults) {
-    if (p.state !== "open" || !p.product) continue;
-    const vulns = findVulnerabilities(p.product, p.version);
+    if (p.state !== "open" || !p.product || !p.version) continue;
+    const vulns = findVulnerabilities(p.product, p.version, { requireVersion: true });
     for (const v of vulns) {
       const key = `${v.cve}:${p.port}`;
       if (seenCve.has(key)) continue;
       seenCve.add(key);
       vulnerabilities.push({ ...v, port: p.port });
-    }
-  }
-  // Also check technologies fingerprinted from HTTP headers.
-  for (const tech of technologies) {
-    const vulns = findVulnerabilities(tech, undefined);
-    for (const v of vulns) {
-      const key = `${v.cve}:tech`;
-      if (seenCve.has(key)) continue;
-      seenCve.add(key);
-      vulnerabilities.push(v);
     }
   }
   // Convert the highest-impact CVEs into findings.
@@ -1707,9 +2018,10 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
         `${v.cve}: ${v.title}`,
         `${v.product}${v.version ? ` ${v.version}` : ""} — ${v.description}${v.exploit ? " A public exploit is available." : ""}`,
         `Upgrade ${v.product} to a patched release. ${v.exploit ? "Treat as actively exploitable." : ""}`,
-        `${v.cve} (CVSS ${v.cvss})${v.port ? ` on port ${v.port}` : ""}`,
+        `${v.cve} (CVSS ${v.cvss})${v.port ? ` on port ${v.port}` : ""}${v.version ? ` — matched version ${v.version}` : ""}`,
         v.exploit ? "Actively exploited in the wild." : "Potential exploitation risk.",
         v.cvss,
+        `Extracted service product/version (${v.product}${v.version ? ` ${v.version}` : ""}) from the banner returned on TCP/${v.port ?? "unknown"} and matched it against the vulnerable version range in Portinel's local CVE database.`,
       ),
     );
   }

@@ -1,13 +1,19 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { users } from "@/db/schema";
-import { desc, ne } from "drizzle-orm";
-import { requireAdmin } from "@/lib/session";
+import { desc } from "drizzle-orm";
+import { getAdminUser } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  await requireAdmin();
+  const { user, status } = await getAdminUser();
+  if (!user) {
+    return NextResponse.json(
+      { error: status === 401 ? "Unauthorized" : "Forbidden" },
+      { status },
+    );
+  }
   const rows = await db
     .select({
       id: users.id,
@@ -25,5 +31,3 @@ export async function GET() {
     .orderBy(desc(users.createdAt));
   return NextResponse.json({ users: rows });
 }
-
-export const _unused = ne;

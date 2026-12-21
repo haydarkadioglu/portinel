@@ -57,6 +57,22 @@ export function isSsrfBlocked(ip: string): boolean {
   return false;
 }
 
+/** Check whether an HTTP(S) URL points at a blocked loopback/metadata/link-local host. */
+export function isUrlSsrfBlocked(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return true;
+    const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    if (host === "localhost" || host.endsWith(".localhost") || host === "metadata.google.internal") {
+      return true;
+    }
+    if (ipaddr.isValid(host)) return isSsrfBlocked(host);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 export function expandCidr(cidr: string, limit = 256): string[] {
   try {
     return ipaddr.cidrToList(cidr, limit);

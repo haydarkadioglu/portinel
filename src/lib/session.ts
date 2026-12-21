@@ -179,6 +179,14 @@ export async function requireAdmin(): Promise<SafeUser> {
   return requireRole("admin");
 }
 
+/** API-route friendly admin check that never throws a Next.js redirect(). */
+export async function getAdminUser(): Promise<{ user: SafeUser | null; status: 200 | 401 | 403 }> {
+  const u = await getCurrentUser();
+  if (!u) return { user: null, status: 401 };
+  if (u.role !== "admin") return { user: null, status: 403 };
+  return { user: u, status: 200 };
+}
+
 /** Check a permission against the current user's role. */
 export async function requirePermission(permission: Permission): Promise<SafeUser> {
   const u = await requireUser();

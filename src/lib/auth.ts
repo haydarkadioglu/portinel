@@ -14,12 +14,23 @@ import {
 export const COOKIE_NAME = "portinel_session";
 export const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
+export function getAuthSecret(): string {
+  const s = process.env.AUTH_SECRET;
+  if (s && s.length >= 16) return s;
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("AUTH_SECRET environment variable must be set (min 16 chars) in production.");
+  }
+  return "portinel-dev-secret-change-in-production-0123456789abcdef";
+}
+
 export const AUTH_SECRET =
   process.env.AUTH_SECRET ||
   "portinel-dev-secret-change-in-production-0123456789abcdef";
 
 const encoder = new TextEncoder();
-const secretKey = encoder.encode(AUTH_SECRET);
+function getSecretKey(): Uint8Array {
+  return encoder.encode(getAuthSecret());
+}
 
 // ---------------------------------------------------------------------------
 // Password hashing (scrypt — no external dependency)
@@ -57,12 +68,12 @@ export async function createSessionToken(claims: SessionClaims): Promise<string>
     .setSubject(claims.sub)
     .setIssuedAt()
     .setExpirationTime(`${TOKEN_TTL_SECONDS}s`)
-    .sign(secretKey);
+    .sign(getSecretKey());
 }
 
 export async function verifyToken(token: string): Promise<SessionClaims | null> {
   try {
-    const { payload } = await jwtVerify(token, secretKey);
+    const { payload } = await jwtVerify(token, getSecretKey());
     return {
       sub: payload.sub as string,
       email: payload.email as string,

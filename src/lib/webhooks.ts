@@ -6,7 +6,8 @@
 // ============================================================================
 import { db } from "@/db";
 import { webhooks } from "@/db/schema";
-import { eq, and } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
+import { isUrlSsrfBlocked } from "./validation";
 import type { ScanRecord } from "./types";
 
 const UA = "Portinel-Webhook/1.0";
@@ -79,39 +80,47 @@ export async function fireWebhooksForScan(scan: ScanRecord): Promise<void> {
       .where(and(eq(webhooks.userId, scan.userId), eq(webhooks.enabled, true)));
     if (!rows.length) return;
 
+    const eventName = scan.status === "failed" ? "scan.failed" : "scan.completed";
     await Promise.all(
-      rows.map(async (hook) => {
-        try {
-          const payload = buildPayload(scan, hook.url);
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 8000);
-          const res = await fetch(hook.url, {
-            method: "POST",
-            headers: { "content-type": "application/json", "user-agent": UA },
-            body: JSON.stringify(payload),
-            signal: controller.signal,
-          });
-          clearTimeout(timeout);
-          await db
-            .update(webhooks)
-            .set({
-              lastFiredAt: new Date(),
-              lastStatus: res.status,
-              deliveryCount: hook.deliveryCount + 1,
-            })
-            .where(eq(webhooks.id, hook.id));
-        } catch (err) {
-          await db
-            .update(webhooks)
-            .set({
-              lastFiredAt: new Date(),
-              lastStatus: 0,
-              deliveryCount: hook.deliveryCount + 1,
-            })
-            .where(eq(webhooks.id, hook.id));
-          console.error(`[webhook ${hook.id}] delivery failed:`, err);
-        }
-      }),
+      rows
+        .filter((hook) => !hook.events?.length || hook.events.includes(eventName))
+        .map(async (hook) => {
+          if (isUrlSsrfBlocked(hook.url)) {
+            console.warn(`[webhook ${hook.id}] blocked by SSRF policy`);
+            return;
+          }
+          try {
+            const payload = buildPayload(scan, hook.url);
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 8000);
+            const res = await fetch(hook.url, {
+              method: "POST",
+              headers: { "content-type": "application/json", "user-agent": UA },
+              body: JSON.stringify(payload),
+              redirect: "manual",
+              signal: controller.signal,
+            });
+            clearTimeout(timeout);
+            await db
+              .update(webhooks)
+              .set({
+                lastFiredAt: new Date(),
+                lastStatus: res.status,
+                deliveryCount: sql`${webhooks.deliveryCount} + 1`,
+              })
+              .where(eq(webhooks.id, hook.id));
+          } catch (err) {
+            await db
+              .update(webhooks)
+              .set({
+                lastFiredAt: new Date(),
+                lastStatus: 0,
+                deliveryCount: sql`${webhooks.deliveryCount} + 1`,
+              })
+              .where(eq(webhooks.id, hook.id));
+            console.error(`[webhook ${hook.id}] delivery failed:`, err);
+          }
+        }),
     );
   } catch (err) {
     console.error("[webhooks] fire failed:", err);

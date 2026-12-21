@@ -625,8 +625,14 @@ function FindingCard({ f }: { f: Finding }) {
       </button>
       {open && (
         <div className="mt-3 space-y-2 border-t border-line pt-3 text-xs">
+          {f.detectionMethod && (
+            <div className="rounded-md border border-brand/20 bg-brand/5 p-2">
+              <span className="font-semibold text-brand">How it was detected: </span>
+              <span className="text-ink/90">{f.detectionMethod}</span>
+            </div>
+          )}
           {f.evidence && (
-            <div><span className="text-muted">Evidence: </span><code className="font-mono text-brand">{f.evidence}</code></div>
+            <div><span className="text-muted">Evidence: </span><code className="break-all font-mono text-brand">{f.evidence}</code></div>
           )}
           {f.impact && <div><span className="text-muted">Impact: </span>{f.impact}</div>}
           <div className="rounded-md border border-success/20 bg-success/5 p-2">

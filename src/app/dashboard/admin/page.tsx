@@ -12,11 +12,6 @@ type Stats = {
   topTargets: { target: string; count: number }[];
   statusBreakdown: { status: string; count: number }[];
 };
-type UserRow = {
-  id: string; email: string; name: string; role: string; plan: string;
-  status: string; company: string | null; scanCount: number;
-  createdAt: string; lastLoginAt: string | null;
-};
 type ScanRow = {
   id: string; target: string; status: string; riskScore: number | null;
   grade: string | null; openPortCount: number; createdAt: string; userEmail: string | null;
@@ -33,7 +28,6 @@ const STATUS_COLORS: Record<string, string> = {
 export default function AdminPage() {
   const [tab, setTab] = useState("overview");
   const [stats, setStats] = useState<Stats | null>(null);
-  const [users, setUsers] = useState<UserRow[]>([]);
   const [scans, setScans] = useState<ScanRow[]>([]);
   const [logs, setLogs] = useState<LogRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -41,29 +35,14 @@ export default function AdminPage() {
   useEffect(() => {
     Promise.all([
       fetch("/api/admin/stats").then((r) => r.json()),
-      fetch("/api/admin/users").then((r) => r.json()),
       fetch("/api/admin/scans").then((r) => r.json()),
       fetch("/api/admin/audit").then((r) => r.json()),
     ])
-      .then(([s, u, sc, l]) => {
-        setStats(s); setUsers(u.users ?? []); setScans(sc.scans ?? []); setLogs(l.logs ?? []);
+      .then(([s, sc, l]) => {
+        setStats(s); setScans(sc.scans ?? []); setLogs(l.logs ?? []);
       })
       .finally(() => setLoading(false));
   }, []);
-
-  async function updateUser(id: string, patch: Partial<UserRow>) {
-    setUsers((us) => us.map((u) => (u.id === id ? { ...u, ...patch } : u)));
-    await fetch(`/api/admin/users/${id}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-  }
-  async function deleteUser(id: string) {
-    if (!confirm("Delete this user and all their scans?")) return;
-    await fetch(`/api/admin/users/${id}`, { method: "DELETE" });
-    setUsers((us) => us.filter((u) => u.id !== id));
-  }
 
   if (loading)
     return <div className="flex justify-center py-20 text-muted"><Spinner className="h-6 w-6" /></div>;

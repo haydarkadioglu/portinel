@@ -18,7 +18,9 @@ const NAV: NavItem[] = [
   { href: "/dashboard", label: "Overview", icon: <IconGrid /> },
   { href: "/dashboard/scans/new", label: "New Scan", icon: <IconRadar /> },
   { href: "/dashboard/scans", label: "Scan History", icon: <IconClock /> },
+  { href: "/dashboard/schedules", label: "Schedules", icon: <IconCalendar /> },
   { href: "/dashboard/chat", label: "Portinel AI", icon: <IconChat /> },
+  { href: "/dashboard/toolkit", label: "CTF Toolkit", icon: <IconTerminal /> },
   { href: "/dashboard/vpn", label: "VPN Tunnels", icon: <IconNetwork /> },
   { href: "/dashboard/connectors", label: "MCP Connectors", icon: <IconPlug /> },
   { href: "/dashboard/reports", label: "Reports", icon: <IconDoc /> },
@@ -198,15 +200,31 @@ function MenuLink({ href, children, onClick }: { href: string; children: ReactNo
 }
 
 function NotificationsBell() {
-  const [items, setItems] = useState<{ id: string; title: string; text: string; severity: string }[]>([]);
+  const [items, setItems] = useState<{ id: string; title: string; text: string; severity: string; read?: boolean }[]>([]);
+  const [unread, setUnread] = useState(0);
   const [open, setOpen] = useState(false);
+
   useEffect(() => {
     fetch("/api/notifications")
-      .then((r) => (r.ok ? r.json() : { items: [] }))
-      .then((d) => setItems(d.items ?? []))
+      .then((r) => (r.ok ? r.json() : { items: [], unreadCount: 0 }))
+      .then((d) => {
+        const list = d.items ?? [];
+        setItems(list);
+        setUnread(typeof d.unreadCount === "number" ? d.unreadCount : list.filter((x: { read?: boolean }) => !x.read).length);
+      })
       .catch(() => {});
   }, []);
-  const unread = items.length;
+
+  const markAllRead = async () => {
+    setItems((prev) => prev.map((x) => ({ ...x, read: true })));
+    setUnread(0);
+    await fetch("/api/notifications", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ markAllRead: true }),
+    }).catch(() => {});
+  };
+
   return (
     <div className="relative">
       <button
@@ -224,8 +242,17 @@ function NotificationsBell() {
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
           <div className="absolute right-0 top-12 z-50 w-80 overflow-hidden rounded-xl border border-line bg-surface-2 shadow-2xl">
-            <div className="border-b border-line px-4 py-3 text-sm font-semibold">
-              Notifications
+            <div className="flex items-center justify-between border-b border-line px-4 py-3 text-sm font-semibold">
+              <span>Notifications</span>
+              {unread > 0 && (
+                <button
+                  type="button"
+                  onClick={markAllRead}
+                  className="text-xs font-medium text-brand hover:underline"
+                >
+                  Mark all read
+                </button>
+              )}
             </div>
             <div className="max-h-80 overflow-y-auto">
               {items.length === 0 ? (
@@ -234,7 +261,13 @@ function NotificationsBell() {
                 </div>
               ) : (
                 items.map((n) => (
-                  <div key={n.id} className="border-b border-line px-4 py-3 last:border-0">
+                  <div
+                    key={n.id}
+                    className={cn(
+                      "border-b border-line px-4 py-3 last:border-0",
+                      n.read ? "opacity-60" : "",
+                    )}
+                  >
                     <div className="text-sm font-medium">{n.title}</div>
                     <div className="text-xs text-muted">{n.text}</div>
                   </div>
@@ -264,3 +297,4 @@ function IconPlus() { return (<svg width="16" height="16" viewBox="0 0 24 24" fi
 function IconBell() { return (<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0" /></svg>); }
 function IconLogout() { return (<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" /></svg>); }
 function IconChat() { return (<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>); }
+function IconCalendar() { return (<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="4" width="18" height="18" rx="2" /><path d="M16 2v4M8 2v4M3 10h18" /></svg>); }

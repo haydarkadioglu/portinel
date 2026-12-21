@@ -82,13 +82,35 @@ export default async function SharedReportPage({
               .slice()
               .sort((a, b) => ["critical", "high", "medium", "low", "info"].indexOf(a.severity) - ["critical", "high", "medium", "low", "info"].indexOf(b.severity))
               .map((f) => (
-                <div key={f.id} className="rounded-lg border border-line bg-white/[0.02] p-3">
-                  <div className="flex items-center gap-2">
+                <div key={f.id} className="rounded-lg border border-line bg-white/[0.02] p-3 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <SeverityBadge severity={f.severity} />
                     <span className="text-sm font-medium">{f.title}</span>
+                    {f.cvss !== undefined && f.cvss > 0 && (
+                      <span className="ml-auto rounded border border-line px-1.5 py-0.5 font-mono text-[0.65rem] text-muted">
+                        CVSS {f.cvss}
+                      </span>
+                    )}
                   </div>
-                  <p className="mt-1 text-xs text-muted">{f.description}</p>
-                  <p className="mt-1 text-xs"><span className="text-success">Fix:</span> {f.recommendation}</p>
+                  <p className="text-xs text-muted">{f.description}</p>
+                  {f.detectionMethod && (
+                    <p className="text-xs">
+                      <span className="font-semibold text-brand">How it was detected:</span>{" "}
+                      <span className="text-ink/85">{f.detectionMethod}</span>
+                    </p>
+                  )}
+                  {f.evidence && (
+                    <p className="text-xs">
+                      <span className="font-semibold text-muted">Evidence:</span>{" "}
+                      <code className="break-all font-mono text-[0.7rem] text-brand">{f.evidence}</code>
+                    </p>
+                  )}
+                  {f.impact && (
+                    <p className="text-xs">
+                      <span className="font-semibold text-muted">Impact:</span> {f.impact}
+                    </p>
+                  )}
+                  <p className="text-xs"><span className="font-semibold text-success">Fix:</span> {f.recommendation}</p>
                 </div>
               ))}
           </div>

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { db } from "@/db";
 import { scans } from "@/db/schema";
-import { eq, desc } from "drizzle-orm";
+import { and, eq, desc } from "drizzle-orm";
 import { requireUser } from "@/lib/session";
 import { toScanRecord } from "@/lib/scan-service";
 import { Card, EmptyState } from "@/components/ui";
@@ -15,10 +15,10 @@ export default async function ReportsPage() {
   const rows = await db
     .select()
     .from(scans)
-    .where(eq(scans.status, "completed"))
+    .where(and(eq(scans.userId, user.id), eq(scans.status, "completed")))
     .orderBy(desc(scans.createdAt))
     .limit(50);
-  const records = rows.map(toScanRecord).filter((r) => r.userId === user.id && r.results);
+  const records = rows.map(toScanRecord).filter((r) => r.results);
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">

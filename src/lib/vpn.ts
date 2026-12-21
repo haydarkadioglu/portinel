@@ -21,18 +21,23 @@ import { join } from "path";
 import { db } from "@/db";
 import { vpnConfigs } from "@/db/schema";
 import { eq } from "drizzle-orm";
+import { getAuthSecret } from "./auth";
 
-const AUTH_SECRET = process.env.AUTH_SECRET || "portinel-dev-secret";
-
-// Derive a 32-byte key from the auth secret (scrypt).
-const KEY = scryptSync(AUTH_SECRET, "portinel-vpn-salt", 32);
+// Derive a 32-byte key from the centralized auth secret (scrypt).
+let cachedVpnKey: Buffer | null = null;
+function getVpnKey(): Buffer {
+  if (!cachedVpnKey) {
+    cachedVpnKey = scryptSync(getAuthSecret(), "portinel-vpn-salt", 32);
+  }
+  return cachedVpnKey;
+}
 
 // ---------------------------------------------------------------------------
 // Encryption helpers (AES-256-GCM)
 // ---------------------------------------------------------------------------
 export function encryptConfig(plaintext: string): string {
   const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", KEY, iv);
+  const cipher = createCipheriv("aes-256-gcm", getVpnKey(), iv);
   const enc = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
   return Buffer.concat([iv, tag, enc]).toString("base64");
@@ -43,7 +48,7 @@ export function decryptConfig(blob: string): string {
   const iv = buf.subarray(0, 12);
   const tag = buf.subarray(12, 28);
   const enc = buf.subarray(28);
-  const decipher = createDecipheriv("aes-256-gcm", KEY, iv);
+  const decipher = createDecipheriv("aes-256-gcm", getVpnKey(), iv);
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(enc), decipher.final()]).toString("utf8");
 }
@@ -100,7 +105,8 @@ export async function isOpenVpnAvailable(): Promise<boolean> {
   if (binaryCache !== null) return binaryCache;
   return new Promise((resolve) => {
     try {
-      const proc = spawn("which", ["openvpn"], { stdio: "ignore" });
+      const cmd = process.platform === "win32" ? "where" : "which";
+      const proc = spawn(cmd, ["openvpn"], { stdio: "ignore" });
       proc.on("error", () => { binaryCache = false; resolve(false); });
       proc.on("close", (code) => { binaryCache = code === 0; resolve(binaryCache); });
     } catch {

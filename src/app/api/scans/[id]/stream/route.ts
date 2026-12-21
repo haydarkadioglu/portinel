@@ -52,13 +52,30 @@ export async function GET(
         }
       };
 
+      // Immediately flush completed/failed DB states so clients never hang when
+      // reconnecting after a worker finishes or on another serverless instance.
+      if (scan.status === "completed" || scan.status === "failed") {
+        send({
+          scanId: id,
+          status: scan.status,
+          stage: scan.status === "completed" ? "done" : "error",
+          message:
+            scan.status === "completed"
+              ? "Scan complete"
+              : scan.error || "Scan failed",
+          progress: scan.status === "completed" ? 100 : 0,
+          updatedAt: Date.now(),
+        });
+        return;
+      }
+
       // Immediately flush the last known state (for late joiners).
       const current = getProgress(id);
       if (current) send(current);
       else
         controller.enqueue(
           encoder.encode(
-            `data: ${JSON.stringify({ scanId: id, status: "queued", stage: "init", message: "Waiting for worker…", progress: 0, updatedAt: Date.now() })}\n\n`,
+            `data: ${JSON.stringify({ scanId: id, status: scan.status, stage: "init", message: "Waiting for worker…", progress: scan.status === "running" ? 10 : 0, updatedAt: Date.now() })}\n\n`,
           ),
         );
 
@@ -67,6 +84,8 @@ export async function GET(
         void runScanWorker(id, user.id, {
           target: scan.target,
           scanTypes: scan.scanTypes,
+          parentId: scan.parentId ?? undefined,
+          label: scan.label ?? undefined,
         }).catch((err) => {
           console.error(`[scan ${id}] stream worker crashed:`, err);
         });
@@ -90,7 +109,7 @@ export async function GET(
         } catch {
           /* already closed */
         }
-      }, 90_000);
+      }, 55_000);
     },
   });
 

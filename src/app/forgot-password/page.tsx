@@ -52,7 +52,7 @@ export default function ForgotPasswordPage() {
           </div>
           <h1 className="text-2xl font-bold">Reset your password</h1>
           <p className="mt-1 text-sm text-muted">
-            Enter your email address and we'll send you a recovery link.
+            Enter your email address and we&apos;ll send you a recovery link.
           </p>
 
           <form onSubmit={onSubmit} className="mt-6 space-y-4">

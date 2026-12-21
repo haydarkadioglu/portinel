@@ -50,6 +50,13 @@ export async function DELETE(
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await params;
+  const [row] = await db
+    .select({ id: mcpConnectors.id })
+    .from(mcpConnectors)
+    .where(and(eq(mcpConnectors.id, id), eq(mcpConnectors.userId, user.id)))
+    .limit(1);
+  if (!row) return NextResponse.json({ error: "Connector not found." }, { status: 404 });
+
   await disconnectMcp(id).catch(() => {});
   await db
     .delete(mcpConnectors)

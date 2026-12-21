@@ -81,11 +81,18 @@ export async function createScan(
   if (!parsed.ok || !parsed.target)
     throw new ServiceError(parsed.error || "Invalid target.", 400);
 
-  // Resolve tree pointers: a sub-scan's rootId is its parent's rootId (or parent id).
+  // Resolve tree pointers: verify ownership before attaching to a parent scan.
   let rootId: string | null = null;
   if (input.parentId) {
-    const [parent] = await db.select({ rootId: scans.rootId, id: scans.id }).from(scans).where(eq(scans.id, input.parentId)).limit(1);
-    if (parent) rootId = parent.rootId || parent.id;
+    const [parent] = await db
+      .select({ rootId: scans.rootId, id: scans.id })
+      .from(scans)
+      .where(and(eq(scans.id, input.parentId), eq(scans.userId, userId)))
+      .limit(1);
+    if (!parent) {
+      throw new ServiceError("Parent scan not found.", 404);
+    }
+    rootId = parent.rootId || parent.id;
   }
 
   const [row] = await db
@@ -145,7 +152,7 @@ export async function runScanWorker(
     const result: ScanResult = { ...raw, ai, risk };
     const openPortCount = raw.ports.filter((p) => p.state === "open").length;
 
-    await db
+    const [updatedRow] = await db
       .update(scans)
       .set({
         status: "completed",
@@ -156,7 +163,8 @@ export async function runScanWorker(
         durationMs: raw.meta.durationMs,
         completedAt: new Date(),
       })
-      .where(eq(scans.id, scanId));
+      .where(eq(scans.id, scanId))
+      .returning();
     await db
       .update(users)
       .set({ scanCount: sql`${users.scanCount} + 1` })
@@ -165,28 +173,10 @@ export async function runScanWorker(
     // Generate diff-based notifications (port changes, cert expiry, risk delta).
     await checkAndNotify(scanId, userId).catch(() => {});
 
-    // Fire external webhooks (Slack/Discord/custom).
-    await fireWebhooksForScan({
-      id: scanId,
-      userId,
-      target: input.target,
-      targetType: "domain",
-      scanTypes: input.scanTypes,
-      status: "completed",
-      riskScore: risk.score,
-      grade: risk.grade,
-      openPortCount,
-      results: result,
-      error: null,
-      shareToken: null,
-      durationMs: raw.meta.durationMs,
-      parentId: input.parentId ?? null,
-      rootId: null,
-      label: input.label ?? null,
-      createdAt: new Date().toISOString(),
-      completedAt: new Date().toISOString(),
-      archived: false,
-    }).catch(() => {});
+    // Fire external webhooks (Slack/Discord/custom) with real persisted fields.
+    if (updatedRow) {
+      await fireWebhooksForScan(toScanRecord(updatedRow)).catch(() => {});
+    }
 
     publishProgress({ scanId, status: "completed", stage: "done", message: "Scan complete", progress: 100, updatedAt: Date.now() });
   } catch (err) {
@@ -209,23 +199,21 @@ export async function listScans(
   const offset = opts.offset ?? 0;
   const showArchived = opts.showArchived ?? false;
 
-  let query = db
+  const conditions = [
+    eq(scans.userId, userId),
+    eq(scans.archived, showArchived),
+  ];
+  if (opts.target) {
+    conditions.push(ilike(scans.target, `%${opts.target}%`));
+  }
+
+  const rows = await db
     .select()
     .from(scans)
-    .where(
-      and(
-        eq(scans.userId, userId),
-        eq(scans.archived, showArchived)
-      )
-    )
+    .where(and(...conditions))
     .orderBy(desc(scans.createdAt))
     .limit(limit)
-    .offset(offset)
-    .$dynamic();
-  if (opts.target) {
-    query = query.where(ilike(scans.target, `%${opts.target}%`));
-  }
-  const rows = await query;
+    .offset(offset);
   return rows.map(toScanRecord);
 }
 
