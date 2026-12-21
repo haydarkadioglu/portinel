@@ -1543,13 +1543,13 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
   // SSL — probe 443 plus any discovered open TLS-typical ports
   const sslResults: SslResult[] = [];
   if (cap.ssl && (domain || t.type === "ip")) {
-    emit("ssl", "Analyzing TLS certificates", 56);
     const tlsCandidates = new Set<number>([443]);
     for (const p of portResults) {
       if (p.state === "open" && [443, 8443, 465, 993, 995, 2376, 9200].includes(p.port)) {
         tlsCandidates.add(p.port);
       }
     }
+    emit("ssl", `Inspecting TLS certificates & cipher suites (ports: ${[...tlsCandidates].slice(0, 4).join(", ")})`, 56);
     for (const port of [...tlsCandidates].slice(0, 4)) {
       probes++;
       const ssl = await probeTls(domain || connectHost, port);
@@ -1560,7 +1560,7 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
   // HTTP
   const httpResults: HttpResult[] = [];
   if (cap.http && domain) {
-    emit("http", "Fingerprinting HTTP stack", 68);
+    emit("http", "Testing HTTP→HTTPS redirect, HSTS, CSP, cookies & tech stack", 68);
     for (const scheme of ["https", "http"] as const) {
       probes++;
       const res = await probeHttp(`${scheme}://${domain}`);
@@ -1571,7 +1571,7 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
   // WAF / CDN detection
   let waf: WafResult | null = null;
   if (cap.waf && domain) {
-    emit("waf", "Detecting WAF / CDN", 74);
+    emit("waf", "Fingerprinting WAF / CDN headers & cookies", 74);
     probes++;
     const scheme = httpResults.find((h) => h.scheme === "https") ? "https" : "http";
     waf = await probeWaf(`${scheme}://${domain}`);
@@ -1580,7 +1580,7 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
   // Web intelligence (robots, sitemap, dirs, CORS, source disclosure…)
   let web: WebIntel = { sitemaps: [], discoveredPaths: [], sourceDisclosure: [], cors: { origin: "", allowed: false, credentials: false, reflected: false }, allowedMethods: [], jsFiles: [] };
   if (cap.web && domain) {
-    emit("web", "Enumerating web paths & CORS", 78);
+    emit("web", "Probing sensitive paths (.env, .git, backups), robots.txt, CORS, JS secrets & source maps", 78);
     probes += 30;
     const scheme = httpResults.find((h) => h.scheme === "https") ? "https" : "http";
     web = await probeWebIntel(`${scheme}://${domain}`, domain);
@@ -1589,7 +1589,7 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
   // Subdomains
   let subdomains: SubdomainResult[] = [];
   if (cap.subdomains && domain) {
-    emit("subdomains", "Discovering subdomains", 86);
+    emit("subdomains", `Discovering subdomains via CT logs & DNS wordlist (${SUBDOMAIN_WORDS.length} prefixes)`, 86);
     probes += SUBDOMAIN_WORDS.length;
     subdomains = await probeSubdomains(domain);
   }
@@ -1599,6 +1599,7 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
 
   // Dangling CNAME / subdomain takeover check on discovered hosts
   if (cap.subdomains && subdomains.length) {
+    emit("subdomains", `Checking ${Math.min(subdomains.length, 20)} subdomain(s) for dangling CNAME takeover`, 89);
     const takeoverTargets = [
       "github.io",
       "herokuapp.com",
@@ -1954,6 +1955,7 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
 
   // Evaluate the deferred zone-transfer test now that findings exists.
   if ((cap.dns || scanTypes.includes("dns")) && domain && dnsRecords.length) {
+    emit("dns", `Testing TCP/53 zone transfer (AXFR) against authoritative nameservers`, 94);
     zoneTransfer = await testZoneTransfer(domain, dnsRecords);
     if (zoneTransfer.allowed) {
       findings.push(
