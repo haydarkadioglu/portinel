@@ -28,7 +28,7 @@ function buildPayload(scan: ScanRecord, url: string) {
         {
           color: scan.status === "completed" ? (scan.riskScore ?? 100) >= 70 ? "good" : "danger" : "warning",
           fields: [
-            { title: "Risk score", value: `${risk}/100 (${grade})`, short: true },
+            { title: "Security score", value: `${risk}/100 (${grade})`, short: true },
             { title: "Open ports", value: String(scan.openPortCount), short: true },
             { title: "Findings", value: String(scan.results?.findings.length ?? 0), short: true },
             { title: "CVEs", value: String(scan.results?.vulnerabilities.length ?? 0), short: true },

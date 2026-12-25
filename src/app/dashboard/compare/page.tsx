@@ -4,7 +4,7 @@ import { scans } from "@/db/schema";
 import { and, eq, desc } from "drizzle-orm";
 import { requireUser } from "@/lib/session";
 import { toScanRecord } from "@/lib/scan-service";
-import { EmptyState } from "@/components/ui";
+import { EmptyState, Page } from "@/components/ui";
 import { ScanCompareView } from "@/components/scan-compare-view";
 
 export const dynamic = "force-dynamic";
@@ -31,13 +31,7 @@ export default async function CompareScansPage() {
     }));
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Compare scans</h1>
-        <p className="text-sm text-muted">
-          Side-by-side diff of open ports, risk score, and findings between two completed scans.
-        </p>
-      </div>
+    <Page title="Compare scans" subtitle="Side-by-side diff of open ports, security score and findings between two completed scans.">
 
       {options.length < 2 ? (
         <EmptyState
@@ -49,6 +43,6 @@ export default async function CompareScansPage() {
       ) : (
         <ScanCompareView options={options} />
       )}
-    </div>
+    </Page>
   );
 }

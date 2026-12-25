@@ -163,7 +163,7 @@ export function VpnManager() {
                       <span className="font-semibold">{v.name}</span>
                       <span className={cn(
                         "badge",
-                        connected ? "sev-low" : v.connectionStatus === "error" ? "sev-critical" : "sev-info"
+                        connected ? "tone-success" : v.connectionStatus === "error" ? "sev-critical" : "sev-info"
                       )}>{v.connectionStatus}</span>
                     </div>
                     <div className="mt-1 font-mono text-xs text-muted">

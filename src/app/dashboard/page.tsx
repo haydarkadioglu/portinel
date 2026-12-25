@@ -4,7 +4,7 @@ import { scans } from "@/db/schema";
 import { eq, desc, and } from "drizzle-orm";
 import { requireUser } from "@/lib/session";
 import { toScanRecord } from "@/lib/scan-service";
-import { StatCard, Card, SectionTitle, EmptyState, SeverityBadge } from "@/components/ui";
+import { StatCard, Card, SectionTitle, EmptyState, Page, StatusBadge } from "@/components/ui";
 import { NetworkGraph, FindingsDonut, Timeline } from "@/components/charts";
 import { timeAgo, riskColor } from "@/lib/utils";
 import type { Severity } from "@/lib/types";
@@ -41,29 +41,16 @@ export default async function OverviewPage() {
   const timelineItems = records.slice(0, 6).map((r) => ({
     time: timeAgo(r.createdAt),
     title: `${r.target}`,
-    desc: `${r.scanTypes.length} module${r.scanTypes.length === 1 ? "" : "s"} · grade ${r.grade ?? "—"}`,
-    tone: r.status === "failed" ? "#f43f5e" : riskColor(r.riskScore ?? 100),
+    desc: `${r.scanTypes.length} module${r.scanTypes.length === 1 ? "" : "s"} · ${r.grade ? `grade ${r.grade}` : r.status}`,
+    tone: r.status === "failed" ? "#f43f5e" : r.riskScore === null ? "#8a97ad" : riskColor(r.riskScore),
   }));
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">
-            Welcome back, {user.name.split(" ")[0]}
-          </h1>
-          <p className="text-sm text-muted">
-            Your reconnaissance operations at a glance.
-          </p>
-        </div>
-        <Link href="/dashboard/scans/new" className="btn btn-primary">
-          + New Scan
-        </Link>
-      </div>
+    <Page title="Overview" subtitle={`Welcome back, ${user.name.split(" ")[0]}. Your last 50 scans at a glance.`}>
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatCard label="Total scans" value={records.length} sub={`${targets} unique targets`} icon="🛰️" accent="brand" />
-        <StatCard label="Avg. risk score" value={avgRisk || "—"} sub="Across completed scans" icon="📈" accent={avgRisk >= 70 ? "success" : avgRisk >= 50 ? "warning" : "danger"} />
+        <StatCard label="Avg. security score" value={avgRisk || "—"} sub="Out of 100, higher is better" icon="📈" accent={avgRisk >= 70 ? "success" : avgRisk >= 50 ? "warning" : "danger"} />
         <StatCard label="Open ports found" value={totalOpen} sub="Cumulative" icon="🔓" accent="warning" />
         <StatCard label="Critical findings" value={severityCounts.critical} sub="Require attention" icon="⚠️" accent="danger" />
       </div>
@@ -86,7 +73,7 @@ export default async function OverviewPage() {
                     <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
                       <th className="pb-2 pr-4 font-medium">Target</th>
                       <th className="pb-2 pr-4 font-medium">Status</th>
-                      <th className="pb-2 pr-4 font-medium">Risk</th>
+                      <th className="pb-2 pr-4 font-medium">Score</th>
                       <th className="pb-2 pr-4 font-medium">Ports</th>
                       <th className="pb-2 font-medium">When</th>
                     </tr>
@@ -100,9 +87,7 @@ export default async function OverviewPage() {
                           </Link>
                         </td>
                         <td className="py-2.5 pr-4">
-                          <span className={r.status === "completed" ? "text-success" : r.status === "failed" ? "text-danger" : "text-muted"}>
-                            {r.status}
-                          </span>
+                          <StatusBadge status={r.status} />
                         </td>
                         <td className="py-2.5 pr-4">
                           {r.riskScore !== null ? (
@@ -138,6 +123,6 @@ export default async function OverviewPage() {
           </div>
         </div>
       )}
-    </div>
+    </Page>
   );
 }

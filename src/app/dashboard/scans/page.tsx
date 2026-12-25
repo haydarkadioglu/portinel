@@ -4,13 +4,13 @@ import { scans } from "@/db/schema";
 import { eq, desc, ilike, and } from "drizzle-orm";
 import { requireUser } from "@/lib/session";
 import { toScanRecord } from "@/lib/scan-service";
-import { Card, EmptyState } from "@/components/ui";
+import { Card, EmptyState, Page, StatusBadge } from "@/components/ui";
 import { ScanRowActions } from "@/components/scan-row-actions";
 import { timeAgo, riskColor } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
-const STATUSES = ["all", "completed", "queued", "running", "failed"] as const;
+const STATUSES = ["all", "completed", "queued", "running", "failed", "archived"] as const;
 
 export default async function HistoryPage({
   searchParams,
@@ -19,14 +19,15 @@ export default async function HistoryPage({
 }) {
   const user = await requireUser();
   const { q, status } = await searchParams;
-  const statusFilter = status && STATUSES.includes(status as (typeof STATUSES)[number]) && status !== "all" ? status : undefined;
+  const archived = status === "archived";
+  const statusFilter = status && STATUSES.includes(status as (typeof STATUSES)[number]) && status !== "all" && !archived ? status : undefined;
   const rows = await db
     .select()
     .from(scans)
     .where(
       and(
         eq(scans.userId, user.id),
-        eq(scans.archived, false),
+        eq(scans.archived, archived),
         q ? ilike(scans.target, `%${q}%`) : undefined,
         statusFilter ? eq(scans.status, statusFilter) : undefined,
       )
@@ -36,29 +37,24 @@ export default async function HistoryPage({
   const records = rows.map(toScanRecord);
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Scan history</h1>
-          <p className="text-sm text-muted">{records.length} reconnaissance operation{records.length === 1 ? "" : "s"}.</p>
-        </div>
-        <Link href="/dashboard/scans/new" className="btn btn-primary">+ New Scan</Link>
-      </div>
+    <Page title="Scan history" subtitle={`${records.length}${records.length === 100 ? " most recent" : ""} ${archived ? "archived " : ""}scan${records.length === 1 ? "" : "s"}`}>
 
       <form className="flex flex-wrap gap-2">
-        <input name="q" defaultValue={q} placeholder="Search targets…" className="input max-w-xs" />
-        <select name="status" defaultValue={statusFilter || "all"} className="input w-auto">
+        <input name="q" defaultValue={q} placeholder="Search targets…" aria-label="Search targets" className="input max-w-xs" />
+        <select name="status" defaultValue={archived ? "archived" : statusFilter || "all"} aria-label="Status" className="input w-auto">
           <option value="all">All statuses</option>
           <option value="completed">Completed</option>
           <option value="queued">Queued</option>
           <option value="running">Running</option>
           <option value="failed">Failed</option>
+          <option value="archived">Archived</option>
         </select>
         <button type="submit" className="btn btn-ghost">Filter</button>
+        {(q || statusFilter || archived) && <Link href="/dashboard/scans" className="btn btn-ghost text-muted">Reset</Link>}
       </form>
 
       {records.length === 0 ? (
-        <EmptyState icon="🔍" title="No scans found" description="Adjust your filters or run a new scan." action={<Link href="/dashboard/scans/new" className="btn btn-primary">New Scan</Link>} />
+        <EmptyState icon="🔍" title="No scans found" description="Adjust your filters or run a new scan." action={<Link href="/dashboard/scans/new" className="btn btn-primary">New scan</Link>} />
       ) : (
         <Card className="overflow-x-auto !p-0">
           <table className="w-full text-sm">
@@ -67,7 +63,7 @@ export default async function HistoryPage({
                 <th className="px-4 py-3 font-medium">Target</th>
                 <th className="px-4 py-3 font-medium">Modules</th>
                 <th className="px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3 font-medium">Risk</th>
+                <th className="px-4 py-3 font-medium">Score</th>
                 <th className="px-4 py-3 font-medium">Ports</th>
                 <th className="px-4 py-3 font-medium">Date</th>
                 <th className="px-4 py-3 text-right font-medium">Actions</th>
@@ -84,7 +80,7 @@ export default async function HistoryPage({
                   </td>
                   <td className="px-4 py-3 text-xs text-muted">{r.scanTypes.length} module{r.scanTypes.length === 1 ? "" : "s"}</td>
                   <td className="px-4 py-3">
-                    <span className={r.status === "completed" ? "text-success" : r.status === "failed" ? "text-danger" : "text-warning"}>{r.status}</span>
+                    <StatusBadge status={r.status} />
                   </td>
                   <td className="px-4 py-3">
                     {r.riskScore !== null ? (
@@ -102,6 +98,6 @@ export default async function HistoryPage({
           </table>
         </Card>
       )}
-    </div>
+    </Page>
   );
 }

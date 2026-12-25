@@ -1,5 +1,5 @@
 import { requireUser } from "@/lib/session";
-import { Card, SectionTitle } from "@/components/ui";
+import { Card, Page, SectionTitle } from "@/components/ui";
 import { VpnManager } from "@/components/vpn-manager";
 
 export const dynamic = "force-dynamic";
@@ -7,13 +7,7 @@ export const dynamic = "force-dynamic";
 export default async function VpnPage() {
   await requireUser();
   return (
-    <div className="mx-auto max-w-3xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">VPN tunnels</h1>
-        <p className="text-sm text-muted">
-          Connect into a target LAN with an OpenVPN profile, then scan internal hosts from inside the network.
-        </p>
-      </div>
+    <Page title="VPN tunnels" subtitle="Connect into a target LAN with an OpenVPN profile, then scan internal hosts from inside the network.">
 
       <Card>
         <SectionTitle
@@ -23,6 +17,6 @@ export default async function VpnPage() {
         />
         <VpnManager />
       </Card>
-    </div>
+    </Page>
   );
 }

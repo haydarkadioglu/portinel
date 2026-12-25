@@ -14,20 +14,47 @@ interface NavItem {
   adminOnly?: boolean;
 }
 
-const NAV: NavItem[] = [
-  { href: "/dashboard", label: "Overview", icon: <IconGrid /> },
-  { href: "/dashboard/scans/new", label: "New Scan", icon: <IconRadar /> },
-  { href: "/dashboard/scans", label: "Scan History", icon: <IconClock /> },
-  { href: "/dashboard/compare", label: "Compare Scans", icon: <IconCompare /> },
-  { href: "/dashboard/schedules", label: "Schedules", icon: <IconCalendar /> },
-  { href: "/dashboard/chat", label: "Portinel AI", icon: <IconChat /> },
-  { href: "/dashboard/toolkit", label: "CTF Toolkit", icon: <IconTerminal /> },
-  { href: "/dashboard/vpn", label: "VPN Tunnels", icon: <IconNetwork /> },
-  { href: "/dashboard/connectors", label: "MCP Connectors", icon: <IconPlug /> },
-  { href: "/dashboard/reports", label: "Reports", icon: <IconDoc /> },
-  { href: "/dashboard/admin", label: "Admin Panel", icon: <IconShield />, adminOnly: true },
-  { href: "/dashboard/settings", label: "Settings", icon: <IconCog /> },
+// Labels are the same words as the heading of the page they open.
+const NAV: { title?: string; items: NavItem[] }[] = [
+  {
+    items: [
+      { href: "/dashboard", label: "Overview", icon: <IconGrid /> },
+      { href: "/dashboard/scans/new", label: "New scan", icon: <IconRadar /> },
+    ],
+  },
+  {
+    title: "Results",
+    items: [
+      { href: "/dashboard/scans", label: "Scan history", icon: <IconClock /> },
+      { href: "/dashboard/reports", label: "Reports", icon: <IconDoc /> },
+      { href: "/dashboard/compare", label: "Compare scans", icon: <IconCompare /> },
+      { href: "/dashboard/schedules", label: "Scheduled scans", icon: <IconCalendar /> },
+    ],
+  },
+  {
+    title: "Tools",
+    items: [
+      { href: "/dashboard/chat", label: "Portinel AI", icon: <IconChat /> },
+      { href: "/dashboard/toolkit", label: "CTF toolkit", icon: <IconTerminal /> },
+      { href: "/dashboard/vpn", label: "VPN tunnels", icon: <IconNetwork /> },
+      { href: "/dashboard/connectors", label: "MCP connectors", icon: <IconPlug /> },
+    ],
+  },
+  {
+    title: "Account",
+    items: [
+      { href: "/dashboard/admin", label: "Admin panel", icon: <IconShield />, adminOnly: true },
+      { href: "/dashboard/settings", label: "Settings", icon: <IconCog /> },
+    ],
+  },
 ];
+
+/** The most specific item wins, so /scans/new does not also light up /scans. */
+function activeHref(pathname: string): string | undefined {
+  return NAV.flatMap((g) => g.items.map((i) => i.href))
+    .filter((href) => pathname === href || (href !== "/dashboard" && pathname.startsWith(`${href}/`)))
+    .sort((a, b) => b.length - a.length)[0];
+}
 
 export function AppShell({
   user,
@@ -38,35 +65,38 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
-  const nav = NAV.filter((n) => !n.adminOnly || user.role === "admin");
+  const current = activeHref(pathname);
 
   return (
     <div className="min-h-screen">
       {/* Sidebar */}
       <aside
         className={cn(
-          "fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-line bg-surface/80 backdrop-blur-xl transition-transform lg:translate-x-0",
+          "fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-line bg-surface/95 backdrop-blur-xl transition-transform lg:bg-surface/80 lg:translate-x-0",
           open ? "translate-x-0" : "-translate-x-full",
         )}
       >
-        <div className="flex h-16 items-center px-5">
+        <div className="flex h-16 shrink-0 items-center px-5">
           <Link href="/dashboard">
             <Logo />
           </Link>
         </div>
-        <nav className="flex-1 space-y-1 px-3 py-2">
-          {nav.map((item) => {
-            const active =
-              item.href === "/dashboard"
-                ? pathname === "/dashboard"
-                : pathname.startsWith(item.href);
+        <nav aria-label="Main" className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-3 py-2">
+          {NAV.map((group, i) => (
+            <div key={i} className="space-y-0.5">
+          {group.title && (
+            <div className="px-3 pb-1 pt-4 text-[0.65rem] font-semibold uppercase tracking-wider text-muted">{group.title}</div>
+          )}
+          {group.items.filter((n) => !n.adminOnly || user.role === "admin").map((item) => {
+            const active = item.href === current;
             return (
               <Link
                 key={item.href}
                 href={item.href}
                 onClick={() => setOpen(false)}
+                aria-current={active ? "page" : undefined}
                 className={cn(
-                  "group flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition",
+                  "group flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition",
                   active
                     ? "bg-brand/10 text-brand"
                     : "text-muted hover:bg-white/[0.04] hover:text-ink",
@@ -82,14 +112,16 @@ export function AppShell({
               </Link>
             );
           })}
+            </div>
+          ))}
         </nav>
-        <div className="m-3 rounded-xl border border-line bg-gradient-to-br from-brand/[0.08] to-accent/[0.05] p-4">
-          <div className="text-xs font-semibold text-ink">Portinel {user.plan}</div>
+        <div className="m-3 shrink-0 rounded-xl border border-line bg-gradient-to-br from-brand/[0.08] to-accent/[0.05] p-4">
+          <div className="text-xs font-semibold text-ink">Portinel <span className="capitalize">{user.plan}</span></div>
           <p className="mt-1 text-[0.7rem] leading-relaxed text-muted">
-            {user.scanCount} completed scan{user.scanCount === 1 ? "" : "s"}. Need higher limits?
+            {user.scanCount} completed scan{user.scanCount === 1 ? "" : "s"}.
           </p>
           <Link href="/dashboard/settings" className="mt-2 inline-block text-[0.7rem] font-semibold text-brand">
-            Manage plan →
+            Account settings →
           </Link>
         </div>
       </aside>
@@ -106,6 +138,7 @@ export function AppShell({
         <header className="sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-line bg-base/70 px-4 backdrop-blur-xl lg:px-8">
           <button
             onClick={() => setOpen(true)}
+            aria-label="Open menu"
             className="grid h-9 w-9 place-items-center rounded-lg border border-line text-muted lg:hidden"
           >
             <IconMenu />
@@ -115,9 +148,10 @@ export function AppShell({
             <NotificationsBell />
             <Link
               href="/dashboard/scans/new"
-              className="btn btn-primary hidden sm:inline-flex"
+              aria-label="New scan"
+              className="btn btn-primary !px-2.5 sm:!px-[1.1rem]"
             >
-              <IconPlus /> New Scan
+              <IconPlus /> <span className="hidden sm:inline">New scan</span>
             </Link>
             <UserMenu user={user} />
           </div>
@@ -145,7 +179,8 @@ function QuickScan() {
       <input
         value={target}
         onChange={(e) => setTarget(e.target.value)}
-        placeholder="Scan a target — IP, domain or CIDR…"
+        aria-label="Target to scan"
+        placeholder="Scan a target — IP or domain…"
         className="input pl-9"
       />
     </form>
@@ -158,6 +193,8 @@ function UserMenu({ user }: { user: SafeUser }) {
     <div className="relative">
       <button
         onClick={() => setOpen((o) => !o)}
+        aria-label="Account menu"
+        aria-expanded={open}
         className="flex items-center gap-2 rounded-lg p-1 pr-2 transition hover:bg-white/[0.04]"
       >
         <Avatar name={user.name} color={user.avatarColor} size={32} />
@@ -230,6 +267,8 @@ function NotificationsBell() {
     <div className="relative">
       <button
         onClick={() => setOpen((o) => !o)}
+        aria-label={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
+        aria-expanded={open}
         className="relative grid h-9 w-9 place-items-center rounded-lg border border-line text-muted transition hover:text-ink"
       >
         <IconBell />
@@ -242,7 +281,7 @@ function NotificationsBell() {
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-12 z-50 w-80 overflow-hidden rounded-xl border border-line bg-surface-2 shadow-2xl">
+          <div className="absolute right-0 top-12 z-50 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-line bg-surface-2 shadow-2xl">
             <div className="flex items-center justify-between border-b border-line px-4 py-3 text-sm font-semibold">
               <span>Notifications</span>
               {unread > 0 && (

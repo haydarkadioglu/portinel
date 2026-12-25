@@ -6,7 +6,7 @@ import { Logo, SeverityBadge, Card } from "@/components/ui";
 import { RiskGauge, FindingsDonut } from "@/components/charts";
 import { ConfidenceBadge, IncompleteChecks, ProofBlock } from "@/components/finding-evidence";
 import { PrintButton } from "@/components/print-button";
-import { riskColor, formatDateTime } from "@/lib/utils";
+import { LocalTime } from "@/components/local-time";
 import type { Severity } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -30,21 +30,21 @@ export default async function SharedReportPage({
   return (
     <div className="min-h-screen">
       <header className="border-b border-line bg-surface/60 backdrop-blur">
-        <div className="mx-auto flex max-w-4xl items-center justify-between px-6 py-4">
+        <div className="mx-auto flex max-w-4xl items-center justify-between gap-3 px-4 py-4 sm:px-6">
           <Logo />
           <div className="flex items-center gap-2">
             <PrintButton />
-            <Link href="/" className="btn btn-ghost !py-1.5 !text-xs">Portinel</Link>
+            <Link href="/" className="btn btn-ghost hidden !py-1.5 !text-xs sm:inline-flex">Portinel</Link>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-4xl space-y-6 px-6 py-10">
+      <main className="mx-auto max-w-4xl space-y-6 px-4 py-8 sm:px-6 sm:py-10">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <div className="text-xs uppercase tracking-widest text-brand">Security Report</div>
-            <h1 className="mt-1 font-mono text-3xl font-bold">{scan.target}</h1>
-            <p className="mt-1 text-sm text-muted">{formatDateTime(scan.createdAt)} · {scan.scanTypes.join(", ")}</p>
+            <h1 className="mt-1 break-all font-mono text-2xl font-bold sm:text-3xl">{scan.target}</h1>
+            <p className="mt-1 text-sm text-muted"><LocalTime value={scan.createdAt} /> · {scan.scanTypes.join(", ")}</p>
           </div>
           <div className="flex items-center gap-6">
             <RiskGauge score={r.risk.score} grade={r.risk.grade} size={150} />
@@ -154,7 +154,7 @@ export default async function SharedReportPage({
 function Meta({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-lg border border-line bg-white/[0.02] p-3">
-      <div className="text-lg font-bold" style={{ color: riskColor(70) }}>{value}</div>
+      <div className="text-lg font-bold">{value}</div>
       <div className="text-[0.65rem] text-muted">{label}</div>
     </div>
   );

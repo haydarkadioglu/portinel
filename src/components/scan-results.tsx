@@ -7,10 +7,11 @@ import { RiskGauge, PortHeatmap, NetworkGraph, FindingsDonut, BarChart, Timeline
 import { ConfidenceBadge, IncompleteChecks, ProofBlock } from "@/components/finding-evidence";
 import { ShareControl } from "@/components/share-control";
 import { AiChat } from "@/components/ai-chat";
-import { cn, riskColor, SEVERITY_DOT, timeAgo } from "@/lib/utils";
+import { cn, formatDate, riskColor, SEVERITY_DOT } from "@/lib/utils";
 
 const TABS = [
   { id: "overview", label: "Overview" },
+  { id: "security", label: "Findings" },
   { id: "vulns", label: "CVEs" },
   { id: "ports", label: "Ports" },
   { id: "ssl", label: "TLS / SSL" },
@@ -18,7 +19,6 @@ const TABS = [
   { id: "web", label: "Web Recon" },
   { id: "dns", label: "DNS" },
   { id: "subdomains", label: "Subdomains" },
-  { id: "security", label: "Security" },
   { id: "ai", label: "AI Report" },
 ];
 
@@ -40,21 +40,31 @@ export function ScanResults({ scan }: { scan: ScanRecord }) {
 
   const counts: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
   for (const f of r.findings) counts[f.severity]++;
+  const tabCounts: Record<string, number> = {
+    security: r.findings.length,
+    vulns: r.vulnerabilities.length,
+    ports: r.ports.filter((p) => p.state === "open").length,
+    subdomains: r.subdomains.length,
+  };
 
   return (
     <div className="space-y-6">
+      <ExportBar scan={scan} />
       <IncompleteChecks errors={r.meta.errors} />
-      <div className="flex flex-wrap gap-1.5 border-b border-line pb-px">
+      <div role="tablist" aria-label="Scan results" className="no-scrollbar flex gap-1 overflow-x-auto border-b border-line pb-px">
         {TABS.map((t) => (
           <button
             key={t.id}
+            role="tab"
+            aria-selected={tab === t.id}
             onClick={() => setTab(t.id)}
             className={cn(
-              "relative px-3.5 py-2.5 text-sm font-medium transition",
+              "relative shrink-0 whitespace-nowrap px-3 py-2.5 text-sm font-medium transition",
               tab === t.id ? "text-brand" : "text-muted hover:text-ink",
             )}
           >
             {t.label}
+            {tabCounts[t.id] !== undefined && <span className="ml-1.5 text-xs text-muted">{tabCounts[t.id]}</span>}
             {tab === t.id && <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-brand" />}
           </button>
         ))}
@@ -70,8 +80,6 @@ export function ScanResults({ scan }: { scan: ScanRecord }) {
       {tab === "subdomains" && <SubdomainsView scan={scan} />}
       {tab === "security" && <SecurityView scan={scan} />}
       {tab === "ai" && <AiView scan={scan} chat={<AiChat scanId={scan.id} />} />}
-
-      <ExportBar scan={scan} />
     </div>
   );
 }
@@ -98,7 +106,7 @@ function Overview({ scan, counts }: { scan: ScanRecord; counts: Record<Severity,
             {risk.deductions.slice(0, 5).map((d, i) => (
               <div key={i} className="flex items-center justify-between text-xs">
                 <span className="flex items-center gap-1.5 text-muted">
-                  <span className="h-1.5 w-1.5 rounded-full" style={{ background: SEVERITY_DOT[d.severity] }} />
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: SEVERITY_DOT[d.severity] }} />
                   {d.reason}
                 </span>
                 <span className="font-mono text-danger">-{d.points}</span>
@@ -115,11 +123,11 @@ function Overview({ scan, counts }: { scan: ScanRecord; counts: Record<Severity,
               <div className="text-3xl font-bold" style={{ color: riskColor(100 - ai.attackSurface.score) }}>
                 {ai.attackSurface.score}
               </div>
-              <div className="text-xs text-muted">surface score</div>
+              <div className="text-xs text-muted">exposure out of 100, lower is better</div>
               <ul className="mt-3 space-y-1.5">
                 {ai.attackSurface.factors.map((f, i) => (
                   <li key={i} className="flex items-start gap-2 text-xs text-muted">
-                    <span className="mt-1 h-1 w-1 rounded-full bg-brand" /> {f}
+                    <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-brand" /> {f}
                   </li>
                 ))}
               </ul>
@@ -127,7 +135,7 @@ function Overview({ scan, counts }: { scan: ScanRecord; counts: Record<Severity,
             <div className="grid grid-cols-2 gap-2">
               {ai.keyMetrics.map((m) => (
                 <div key={m.label} className="rounded-lg border border-line bg-white/[0.02] p-3">
-                  <div className="text-lg font-bold">{m.value}</div>
+                  <div className="text-lg font-bold">{m.label === "Findings" ? r.findings.length : m.value}</div>
                   <div className="text-[0.65rem] text-muted">{m.label}</div>
                 </div>
               ))}
@@ -178,8 +186,8 @@ function Overview({ scan, counts }: { scan: ScanRecord; counts: Record<Severity,
         {r.host.whois && (
           <div className="mt-4 grid gap-3 rounded-lg border border-line bg-white/[0.02] p-4 text-xs sm:grid-cols-3">
             <Info label="Registrar" value={r.host.whois.registrar || "—"} />
-            <Info label="Registered" value={r.host.whois.createdDate ? new Date(r.host.whois.createdDate).toLocaleDateString() : "—"} />
-            <Info label="Expires" value={r.host.whois.expiresDate ? new Date(r.host.whois.expiresDate).toLocaleDateString() : "—"} />
+            <Info label="Registered" value={r.host.whois.createdDate ? formatDate(r.host.whois.createdDate) : "—"} />
+            <Info label="Expires" value={r.host.whois.expiresDate ? formatDate(r.host.whois.expiresDate) : "—"} />
           </div>
         )}
       </Card>
@@ -273,7 +281,7 @@ function PortsView({ scan }: { scan: ScanRecord }) {
             <tr key={`${p.port}-${p.protocol}`} className="border-b border-line/40 last:border-0">
               <td className="px-5 py-2.5 font-mono">{p.port}/{p.protocol}</td>
               <td className="px-5 py-2.5">
-                <span className={cn("badge", p.state === "open" ? "sev-low" : p.state === "filtered" ? "sev-medium" : "sev-info")}>{p.state}</span>
+                <span className={cn("badge", p.state === "open" ? "tone-success" : p.state === "filtered" ? "sev-medium" : "sev-info")}>{p.state}</span>
               </td>
               <td className="px-5 py-2.5" title={p.proof}>
                 {p.service}
@@ -305,8 +313,8 @@ function SslView({ scan }: { scan: ScanRecord }) {
           </div>
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Info label="Issuer" value={`${s.issuerCN}${s.issuerOrg ? ` (${s.issuerOrg})` : ""}`} />
-            <Info label="Valid from" value={new Date(s.validFrom).toLocaleDateString()} />
-            <Info label="Valid to" value={new Date(s.validTo).toLocaleDateString()} />
+            <Info label="Valid from" value={formatDate(s.validFrom)} />
+            <Info label="Valid to" value={formatDate(s.validTo)} />
             <Info label="Expires in" value={`${s.daysUntilExpiry} days`} />
             <Info label="Signature" value={s.signatureAlgorithm} mono />
             <Info label="Key" value={`${s.keyBits || "?"} bit ${s.keyType}`} />
@@ -502,7 +510,7 @@ function WebView({ scan }: { scan: ScanRecord }) {
                   {p.title && <span className="hidden truncate text-[0.65rem] text-muted sm:inline">{p.title}</span>}
                   <span className={cn(
                     "badge",
-                    p.status === 200 ? "sev-low" : p.status === 401 || p.status === 403 ? "sev-medium" : "sev-info"
+                    p.status === 200 ? "tone-success" : p.status === 401 || p.status === 403 ? "sev-medium" : "sev-info"
                   )}>{p.status}</span>
                 </div>
               </div>
@@ -594,7 +602,7 @@ function SubdomainsView({ scan }: { scan: ScanRecord }) {
               <div className="font-mono text-xs text-brand">{s.hostname}</div>
               <div className="font-mono text-[0.7rem] text-muted">{s.ips.join(", ")}</div>
             </div>
-            <span className="badge sev-low">resolved</span>
+            <span className="badge tone-success">resolved</span>
           </div>
         ))}
       </div>
@@ -605,15 +613,15 @@ function SubdomainsView({ scan }: { scan: ScanRecord }) {
 function SecurityView({ scan }: { scan: ScanRecord }) {
   const r = scan.results!;
   const [filter, setFilter] = useState<string>("all");
-  const findings = (filter === "all" ? r.findings : r.findings.filter((f) => f.severity === filter)).sort(
+  const findings = r.findings.filter((f) => filter === "all" || f.severity === filter).sort(
     (a, b) => ["critical", "high", "medium", "low", "info"].indexOf(a.severity) - ["critical", "high", "medium", "low", "info"].indexOf(b.severity),
   );
   return (
     <Card>
-      <SectionTitle title="Security findings" subtitle={`${r.findings.length} findings across ${new Set(r.findings.map((f) => f.category)).size} categories`} icon={<span>🛡️</span>} />
+      <SectionTitle title="Security findings" subtitle="Open a finding to see how it was detected and the proof" icon={<span>🛡️</span>} />
       <div className="mb-4 flex flex-wrap gap-1.5">
         {["all", "critical", "high", "medium", "low", "info"].map((s) => (
-          <button key={s} onClick={() => setFilter(s)} data-active={filter === s} className="chip capitalize">{s}</button>
+          <button key={s} onClick={() => setFilter(s)} data-active={filter === s} className="chip capitalize">{s} <span className="text-muted">{s === "all" ? r.findings.length : r.findings.filter((f) => f.severity === s).length}</span></button>
         ))}
       </div>
       <div className="space-y-3">
@@ -628,7 +636,7 @@ function FindingCard({ f }: { f: Finding }) {
   const [open, setOpen] = useState(false);
   return (
     <div className={cn("rounded-lg border bg-white/[0.02] p-4 transition", open && "border-line-strong")}>
-      <button onClick={() => setOpen((o) => !o)} className="flex w-full items-start gap-3 text-left">
+      <button onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-full items-start gap-3 text-left">
         <SeverityBadge severity={f.severity} />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">{f.title}<ConfidenceBadge confidence={f.confidence} /></div>
@@ -678,7 +686,7 @@ function AiView({ scan, chat }: { scan: ScanRecord; chat: React.ReactNode }) {
           {chat}
         </Card>
       </div>
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid gap-6">
         <Card>
           <SectionTitle title="Remediation priorities" icon={<span>✅</span>} />
           <div className="space-y-2.5">

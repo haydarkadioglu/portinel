@@ -5,7 +5,7 @@
 // previous scan and persists concrete notifications for real changes:
 //   • ports that opened or closed
 //   • TLS certificates nearing expiry
-//   • risk score increases
+//   • security score drops
 //   • newly appearing services / findings
 // This replaces the previous ephemeral (on-the-fly computed) notifications.
 // ============================================================================
@@ -109,7 +109,7 @@ export async function checkAndNotify(
     if (delta >= 5) {
       notes.push({
         type: "risk_increase",
-        title: "Risk score increased",
+        title: "Security score dropped",
         text: `${current.target}: security score dropped by ${delta} points (${priorResult.risk.score} → ${result.risk.score}).`,
         severity: delta >= 15 ? "high" : "medium",
       });

@@ -70,7 +70,7 @@ function aSummary(scan: ScanResult): string {
   const open = scan.ports.filter((p) => p.state === "open").length;
   const cves = scan.vulnerabilities.length;
   const lines = [
-    `**${scan.meta.target}** — risk score **${scan.risk.score}/100 (grade ${scan.risk.grade})**.`,
+    `**${scan.meta.target}** — security score **${scan.risk.score}/100 (grade ${scan.risk.grade})**.`,
     `I found ${scan.findings.length} findings across ${open} open ports${cves ? ` and matched ${cves} known CVEs` : ""}.`,
   ];
   if (t.length) {
@@ -155,7 +155,7 @@ function aFix(scan: ScanResult): string {
     "",
     ...fixes,
     "",
-    "Tackle critical and high items first — they have the biggest impact on your risk score.",
+    "Tackle critical and high items first — they have the biggest impact on your security score.",
   ].join("\n");
 }
 
@@ -217,7 +217,7 @@ function aSubdomains(scan: ScanResult): string {
 
 function aScore(scan: ScanResult): string {
   const lines = [
-    `The risk score is **${scan.risk.score}/100 (grade ${scan.risk.grade} — ${scan.risk.label})**.`,
+    `The security score is **${scan.risk.score}/100 (grade ${scan.risk.grade} — ${scan.risk.label})**.`,
   ];
   if (scan.risk.deductions.length) {
     lines.push("Here's how it was calculated (each finding subtracts points):");
@@ -340,5 +340,5 @@ export const SUGGESTED_PROMPTS = [
   "Explain the CVEs",
   "Show an attack walkthrough",
   "Explain the open ports",
-  "How was the risk score calculated?",
+  "How was the security score calculated?",
 ];

@@ -91,7 +91,7 @@ export function WebhooksManager() {
                   <span className="text-sm font-medium">{w.name}</span>
                   {w.url.includes("slack.com") && <span className="badge sev-info">Slack</span>}
                   {w.url.includes("discord.com") && <span className="badge sev-info">Discord</span>}
-                  <span className={`badge ${w.enabled ? "sev-low" : "sev-info"}`}>{w.enabled ? "active" : "paused"}</span>
+                  <span className={`badge ${w.enabled ? "tone-success" : "sev-info"}`}>{w.enabled ? "active" : "paused"}</span>
                 </div>
                 <div className="truncate font-mono text-xs text-muted">{w.url}</div>
                 <div className="text-[0.7rem] text-muted">
@@ -110,7 +110,7 @@ export function WebhooksManager() {
       )}
       <p className="text-xs text-muted">
         Payloads auto-adapt: Slack &amp; Discord get rich embeds; other URLs receive a JSON event with
-        risk score, open ports, CVE count and an AI summary.
+        security score, open ports, CVE count and an AI summary.
       </p>
     </div>
   );

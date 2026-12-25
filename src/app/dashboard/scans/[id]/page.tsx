@@ -10,7 +10,8 @@ import { ScanTree } from "@/components/scan-tree";
 import { SubscanLauncher } from "@/components/subscan-launcher";
 import { Card, SectionTitle, EmptyState } from "@/components/ui";
 import { Timeline } from "@/components/charts";
-import { formatDateTime, riskColor, countDescendants } from "@/lib/utils";
+import { LocalTime } from "@/components/local-time";
+import { riskColor, countDescendants } from "@/lib/utils";
 import { LiveScanListener } from "@/components/live-scan-listener";
 
 export const dynamic = "force-dynamic";
@@ -54,37 +55,37 @@ export default async function ScanDetailPage({
   const descendantCount = countDescendants(tree, rootId);
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6">
+    <div className="mx-auto max-w-6xl space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-3">
             <Link href="/dashboard/scans" className="text-xs text-muted hover:text-ink">← Back to history</Link>
-            {!scan.archived && scan.status !== "queued" && scan.status !== "running" && (
-              <form action={`/api/scans/${scan.id}/archive`} method="post" className="inline">
-                <button type="submit" className="text-[10px] text-muted border border-line rounded px-1.5 py-0.5 hover:border-brand/40 hover:text-brand transition cursor-pointer">
-                  📦 Archive
+            {scan.status !== "queued" && scan.status !== "running" && (
+              <form action={`/api/scans/${scan.id}/archive${scan.archived ? "?restore=1" : ""}`} method="post" className="inline">
+                <button type="submit" className="cursor-pointer rounded-md border border-line px-2 py-1 text-[0.7rem] text-muted transition hover:border-brand/50 hover:text-brand">
+                  {scan.archived ? "Restore from archive" : "Archive"}
                 </button>
               </form>
             )}
           </div>
-          <h1 className="mt-1 truncate font-mono text-2xl font-bold tracking-tight">{scan.target}</h1>
+          <h1 className="mt-1 break-all font-mono text-2xl font-bold tracking-tight">{scan.target}</h1>
           <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
             <span className="capitalize">{scan.targetType}</span>
             <span>{scan.scanTypes.join(" · ")}</span>
-            <span>{formatDateTime(scan.createdAt)}</span>
+            <span><LocalTime value={scan.createdAt} /></span>
             {scan.durationMs && <span>{(scan.durationMs / 1000).toFixed(1)}s</span>}
           </div>
         </div>
         {scan.riskScore !== null && (
           <div className="text-right">
             <div className="text-4xl font-bold" style={{ color: riskColor(scan.riskScore) }}>{scan.riskScore}</div>
-            <div className="text-xs text-muted">Grade {scan.grade} · /100</div>
+            <div className="text-xs text-muted">out of 100 · grade {scan.grade}</div>
           </div>
         )}
       </div>
 
       {scan.status === "failed" && (
-        <EmptyState icon="⚠️" title="Scan could not complete" description={scan.error || "The scan encountered an error."} action={<Link href="/dashboard/scans/new" className="btn btn-primary">Retry</Link>} />
+        <EmptyState icon="⚠️" title="Scan could not complete" description={scan.error || "The scan encountered an error."} action={<Link href={`/dashboard/scans/new?target=${encodeURIComponent(scan.target)}&types=${encodeURIComponent(scan.scanTypes.join(","))}`} className="btn btn-primary">Retry</Link>} />
       )}
 
       {(scan.status === "queued" || scan.status === "running") && (
@@ -93,11 +94,11 @@ export default async function ScanDetailPage({
 
       {diff && (
         <Card>
-          <SectionTitle title="Changes since last scan" subtitle={`Compared to ${formatDateTime(diff.before.createdAt)}`} icon={<span>🔁</span>} />
+          <SectionTitle title="Changes since last scan" subtitle={<>Compared to <LocalTime value={diff.before.createdAt} /></>} icon={<span>🔁</span>} />
           <div className="grid gap-6 md:grid-cols-2">
             <div className="space-y-3">
               <div className="flex flex-wrap gap-3 text-sm">
-                <Delta label="Risk score" value={`${diff.riskDelta >= 0 ? "+" : ""}${diff.riskDelta}`} tone={diff.riskDelta > 0 ? "danger" : diff.riskDelta < 0 ? "success" : "muted"} />
+                <Delta label="Security score" value={`${diff.riskDelta >= 0 ? "+" : ""}${diff.riskDelta}`} tone={diff.riskDelta > 0 ? "success" : diff.riskDelta < 0 ? "danger" : "muted"} />
                 <Delta label="New ports" value={`${diff.addedPorts.length}`} tone={diff.addedPorts.length ? "danger" : "muted"} />
                 <Delta label="Closed ports" value={`${diff.removedPorts.length}`} tone={diff.removedPorts.length ? "success" : "muted"} />
               </div>
@@ -114,6 +115,8 @@ export default async function ScanDetailPage({
         </Card>
       )}
 
+      {scan.results && <ScanResults scan={scan} />}
+
       {/* Sub-scan launcher: drill into subdomains, paths, IPs */}
       {scan.results && scan.results.subdomains.length > 0 && (
         <SubscanLauncher
@@ -128,14 +131,12 @@ export default async function ScanDetailPage({
         <Card>
           <SectionTitle
             title="Recon tree"
-            subtitle={`${descendantCount + 1} scan(s) in this investigation`}
+            subtitle={`${descendantCount + 1} scans in this investigation`}
             icon={<span>🌳</span>}
           />
           <ScanTree scans={tree} rootId={rootId} currentId={scan.id} />
         </Card>
       )}
-
-      {scan.results && <ScanResults scan={scan} />}
     </div>
   );
 }

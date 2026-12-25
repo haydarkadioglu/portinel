@@ -43,6 +43,43 @@ export function Logo({ size = 32 }: { size?: number }) {
   );
 }
 
+/** The one page frame: every dashboard page has the same width and heading. */
+export function Page({
+  title,
+  subtitle,
+  action,
+  children,
+}: {
+  title: ReactNode;
+  subtitle?: ReactNode;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="mx-auto max-w-6xl space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">{title}</h1>
+          {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
+        </div>
+        {action && <div className="flex flex-wrap gap-2">{action}</div>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+const STATUS_CLASS: Record<string, string> = {
+  completed: "tone-success",
+  running: "sev-medium",
+  queued: "sev-info",
+  failed: "sev-critical",
+};
+
+export function StatusBadge({ status }: { status: string }) {
+  return <span className={cn("badge", STATUS_CLASS[status] ?? "sev-info")}>{status}</span>;
+}
+
 export function SeverityBadge({ severity }: { severity: Severity }) {
   return (
     <span className={cn("badge", SEVERITY_CLASS[severity])}>
@@ -74,7 +111,7 @@ export function SectionTitle({
   action,
 }: {
   title: string;
-  subtitle?: string;
+  subtitle?: ReactNode;
   icon?: ReactNode;
   action?: ReactNode;
 }) {
@@ -226,7 +263,7 @@ export function Pill({
 }) {
   const tones = {
     default: "border-line text-muted",
-    success: "sev-low",
+    success: "tone-success",
     warning: "sev-medium",
     danger: "sev-critical",
     brand: "text-brand border-brand/30 bg-brand/10",

@@ -46,6 +46,9 @@ export function LiveScanListener({ scanId, initialStatus }: { scanId: string; in
       progress: 0,
     },
   ]);
+  // Hosting cuts long connections, so a dropped stream reconnects a limited number of times.
+  const [attempt, setAttempt] = useState(0);
+  const [lost, setLost] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -60,6 +63,7 @@ export function LiveScanListener({ scanId, initialStatus }: { scanId: string; in
 
   useEffect(() => {
     let es: EventSource | null = null;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     try {
       es = new EventSource(`/api/scans/${scanId}/stream`);
       es.onmessage = (ev) => {
@@ -103,12 +107,23 @@ export function LiveScanListener({ scanId, initialStatus }: { scanId: string; in
       };
       es.onerror = () => {
         es?.close();
+        if (attempt >= 20) {
+          setLost(true);
+          return;
+        }
+        retry = setTimeout(() => {
+          router.refresh();
+          setAttempt(attempt + 1);
+        }, 3000);
       };
     } catch {
       // ignore
     }
-    return () => es?.close();
-  }, [scanId, router]);
+    return () => {
+      es?.close();
+      clearTimeout(retry);
+    };
+  }, [scanId, router, attempt]);
 
   function copyLog() {
     const text = logs
@@ -138,6 +153,7 @@ export function LiveScanListener({ scanId, initialStatus }: { scanId: string; in
 
         <div className="space-y-1">
           <h3 className="text-base font-semibold">Scan in progress</h3>
+          {lost && <p className="text-xs text-warning">Lost contact with this scan. Reload the page to check it again.</p>}
           <p className="font-mono text-xs text-muted">
             <span className={STAGE_COLOR[stage] || "text-brand"}>[{stage}]</span> {message}
           </p>

@@ -16,16 +16,17 @@ export async function POST(
   }
 
   const { id } = await params;
+  const restore = req.nextUrl.searchParams.get("restore") === "1";
 
   try {
     await db
       .update(scans)
-      .set({ archived: true })
+      .set({ archived: !restore })
       .where(and(eq(scans.id, id), eq(scans.userId, user.id)));
 
-    return NextResponse.redirect(new URL("/dashboard/scans", req.url), 303);
+    return NextResponse.redirect(new URL(restore ? `/dashboard/scans/${id}` : "/dashboard/scans", req.url), 303);
   } catch (err) {
     console.error("[archive] error:", err);
-    return NextResponse.json({ error: "Failed to archive scan." }, { status: 500 });
+    return NextResponse.json({ error: "Failed to update the scan." }, { status: 500 });
   }
 }

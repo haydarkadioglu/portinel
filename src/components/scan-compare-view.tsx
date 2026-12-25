@@ -3,7 +3,8 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Card, Spinner } from "@/components/ui";
-import { formatDateTime, riskColor } from "@/lib/utils";
+import { LocalTime } from "@/components/local-time";
+import { riskColor } from "@/lib/utils";
 
 interface Option {
   id: string;
@@ -64,7 +65,7 @@ export function ScanCompareView({ options }: { options: Option[] }) {
             >
               {options.map((o) => (
                 <option key={o.id} value={o.id}>
-                  {o.target} — {formatDateTime(o.createdAt)} (score {o.riskScore ?? "—"}, {o.openPortCount} ports)
+                  {o.target} — <LocalTime value={o.createdAt} /> (score {o.riskScore ?? "—"}, {o.openPortCount} ports)
                 </option>
               ))}
             </select>
@@ -78,7 +79,7 @@ export function ScanCompareView({ options }: { options: Option[] }) {
             >
               {options.map((o) => (
                 <option key={o.id} value={o.id}>
-                  {o.target} — {formatDateTime(o.createdAt)} (score {o.riskScore ?? "—"}, {o.openPortCount} ports)
+                  {o.target} — <LocalTime value={o.createdAt} /> (score {o.riskScore ?? "—"}, {o.openPortCount} ports)
                 </option>
               ))}
             </select>

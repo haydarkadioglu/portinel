@@ -32,13 +32,13 @@ export default function LandingPage() {
             <span className="h-2 w-2 animate-pulse rounded-full bg-success" />
             Real-time reconnaissance engine — now with AI scoring
           </div>
-          <h1 className="mx-auto max-w-3xl text-5xl font-bold leading-[1.05] tracking-tight sm:text-6xl">
+          <h1 className="mx-auto max-w-3xl text-4xl font-bold leading-[1.05] tracking-tight sm:text-6xl">
             Cyber reconnaissance,
             <br />
             <span className="text-gradient">elevated to intelligence.</span>
           </h1>
           <p className="mx-auto mt-6 max-w-xl text-lg text-muted">
-            Scan IPs, domains and CIDR ranges across {SCAN_TYPE_OPTIONS.length} modules. Discover open
+            Scan IPs and domains across {SCAN_TYPE_OPTIONS.length} modules. Discover open
             ports, TLS weaknesses, exposed services and misconfigurations — then
             let AI prioritize the risks that matter.
           </p>
@@ -53,8 +53,8 @@ export default function LandingPage() {
             {[
               ["100+", "TCP ports probed", "#22d3ee"],
               ["TLS 1.3", "Cipher analysis", "#34d399"],
-              ["0–100", "Risk score", "#fbbf24"],
-              ["JSON/CSV/MD", "Export formats", "#a855f7"],
+              ["0–100", "Security score", "#fbbf24"],
+              ["3", "Export formats: JSON, CSV, MD", "#a855f7"],
             ].map(([v, l, c]) => (
               <div key={l} className="panel panel-hover p-5 text-left" style={{ animation: "fade-up 0.6s ease both" }}>
                 <div className="text-2xl font-bold" style={{ color: c }}>{v}</div>
@@ -113,9 +113,9 @@ export default function LandingPage() {
         />
         <div className="mt-12 grid gap-6 md:grid-cols-3">
           {[
-            ["01", "Define the target", "Enter an IP, domain, hostname or CIDR range and pick your modules."],
+            ["01", "Define the target", "Enter an IP, domain or hostname and pick your modules."],
             ["02", "Portinel probes", "DNS, TCP, TLS and HTTP engines gather real signal in parallel."],
-            ["03", "AI prioritizes", "Get a graded risk score, deductions explained, and an executive summary — exportable anywhere."],
+            ["03", "AI prioritizes", "Get a graded security score, deductions explained, and an executive summary — exportable anywhere."],
           ].map(([n, t, d]) => (
             <div key={n} className="panel p-6">
               <div className="text-3xl font-bold text-white/10">{n}</div>
@@ -133,7 +133,7 @@ export default function LandingPage() {
           <div className="relative">
             <h2 className="text-3xl font-bold">Ready to map your attack surface?</h2>
             <p className="mx-auto mt-3 max-w-md text-muted">
-              Join security teams using Portinel to find exposures before attackers do.
+              Find your exposures before attackers do, with proof for every finding.
             </p>
             <Link href="/login" className="btn btn-primary mt-6 px-6 py-3 text-base">
               Sign in
@@ -168,7 +168,7 @@ function SectionHeading({ eyebrow, title, subtitle }: { eyebrow: string; title: 
 }
 
 const FEATURES = [
-  { icon: "🛰️", title: "Distributed scanning", desc: "Scan targets without serverless function limits. Probes IPs, subdomains and ports concurrently with optimized rate limits." },
+  { icon: "🛰️", title: "Concurrent scanning", desc: "Ports, subdomains and web checks are probed side by side, with limits that keep the target responsive." },
   { icon: "🔐", title: "Deep SSL/TLS analysis", desc: "Certificate chain, expiry, cipher suites, negotiated TLS versions and weak-configuration detection with a letter grade." },
   { icon: "🧠", title: "AI Exploit PoC Suggestions", desc: "Portinel AI analyzes findings and suggests secure, defensive Proof-of-Concept commands to quickly verify exposures." },
   { icon: "📡", title: "HTTP fingerprinting", desc: "Headers, redirects, cookies, compression, server & framework detection, CMS identification and security-header auditing." },

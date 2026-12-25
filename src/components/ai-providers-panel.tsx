@@ -164,7 +164,7 @@ export function AiProvidersPanel() {
                 <div className="flex items-center gap-2">
                   <span className={cn("h-2.5 w-2.5 rounded-full", cfg.enabled ? "bg-success shadow-[0_0_8px_#34d399]" : "bg-muted")} />
                   <h3 className="font-semibold">{info.label}</h3>
-                  {cfg.hasKey && <span className="badge sev-low">key set</span>}
+                  {cfg.hasKey && <span className="badge tone-success">key set</span>}
                 </div>
                 <button
                   onClick={() => patchProvider(id, { enabled: !cfg.enabled })}

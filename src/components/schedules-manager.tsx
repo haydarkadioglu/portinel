@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Spinner } from "@/components/ui";
-import { formatDateTime } from "@/lib/utils";
+import { LocalTime } from "@/components/local-time";
 
 interface ScheduleItem {
   id: string;
@@ -175,11 +175,11 @@ export function SchedulesManager() {
                       {item.target}
                     </span>
                     <span className="badge sev-info capitalize">{item.frequency}</span>
-                    {!item.enabled && <span className="badge sev-low">Paused</span>}
+                    {!item.enabled && <span className="badge sev-medium">Paused</span>}
                   </div>
                   <div className="mt-1 text-xs text-muted">
-                    {item.scanTypes.join(" · ")} · Next run: {formatDateTime(item.nextRunAt)}
-                    {item.lastRunAt ? ` · Last: ${formatDateTime(item.lastRunAt)}` : ""}
+                    {item.scanTypes.join(" · ")} · Next run: <LocalTime value={item.nextRunAt} />
+                    {item.lastRunAt && <> · Last: <LocalTime value={item.lastRunAt} /></>}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">

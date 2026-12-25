@@ -28,7 +28,7 @@ export function buildMarkdown(result: ScanResult): string {
   lines.push("");
   lines.push("---");
   lines.push("");
-  lines.push(`## Risk Score: ${risk.score}/100 (Grade ${risk.grade} — ${risk.label})`);
+  lines.push(`## Security Score: ${risk.score}/100 (Grade ${risk.grade} — ${risk.label})`);
   lines.push("");
   lines.push("### Executive Summary");
   lines.push(ai.executiveSummary);

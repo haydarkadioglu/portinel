@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Spinner } from "@/components/ui";
+import { Page, Spinner, StatusBadge } from "@/components/ui";
 import { BarChart } from "@/components/charts";
 import { AiProvidersPanel } from "@/components/ai-providers-panel";
 import { UserManager } from "@/components/user-manager";
@@ -48,16 +48,12 @@ export default function AdminPage() {
     return <div className="flex justify-center py-20 text-muted"><Spinner className="h-6 w-6" /></div>;
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Admin panel</h1>
-        <p className="text-sm text-muted">Platform administration & monitoring.</p>
-      </div>
+    <Page title="Admin panel" subtitle="Platform administration & monitoring.">
 
       <div className="flex flex-wrap gap-1.5 border-b border-line">
         {["overview", "users", "scans", "audit", "ai"].map((t) => (
           t === "ai" ? <button key="ai" onClick={() => setTab("ai")} className={`relative px-3.5 py-2.5 text-sm font-medium transition ${tab === "ai" ? "text-brand" : "text-muted hover:text-ink"}`}>
-            🤖 AI Providers
+            AI providers
             {tab === "ai" && <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-brand" />}
           </button> : <button key={t} onClick={() => setTab(t)} className={`relative px-3.5 py-2.5 text-sm font-medium capitalize transition ${tab === t ? "text-brand" : "text-muted hover:text-ink"}`}>
             {t}
@@ -74,7 +70,7 @@ export default function AdminPage() {
             <Stat label="Users" value={stats.totals.users} icon="👥" />
             <Stat label="Total scans" value={stats.totals.scans} icon="🛰️" />
             <Stat label="Completed" value={stats.totals.completed} icon="✅" />
-            <Stat label="Avg risk" value={stats.totals.avgRisk} icon="📈" />
+            <Stat label="Avg. security score" value={stats.totals.avgRisk} icon="📈" />
           </div>
           <div className="grid gap-6 lg:grid-cols-2">
             <div className="panel p-5">
@@ -94,16 +90,16 @@ export default function AdminPage() {
       {tab === "scans" && (
         <div className="panel overflow-x-auto !p-0">
           <table className="w-full text-sm">
-            <thead><tr className="border-b border-line text-left text-xs uppercase text-muted">
-              <th className="px-4 py-3">Target</th><th className="px-4 py-3">User</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Risk</th><th className="px-4 py-3">When</th>
+            <thead><tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
+              <th className="px-4 py-3">Target</th><th className="px-4 py-3">User</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Score</th><th className="px-4 py-3">When</th>
             </tr></thead>
             <tbody>
               {scans.map((s) => (
                 <tr key={s.id} className="border-b border-line/40 last:border-0">
                   <td className="px-4 py-3 font-mono text-xs text-brand">{s.target}</td>
                   <td className="px-4 py-3 text-muted">{s.userEmail || "—"}</td>
-                  <td className="px-4 py-3"><span style={{ color: STATUS_COLORS[s.status] }}>{s.status}</span></td>
-                  <td className="px-4 py-3 font-semibold" style={{ color: riskColor(s.riskScore ?? 100) }}>{s.riskScore ?? "—"}</td>
+                  <td className="px-4 py-3"><StatusBadge status={s.status} /></td>
+                  <td className="px-4 py-3 font-semibold" style={{ color: s.riskScore === null ? undefined : riskColor(s.riskScore) }}>{s.riskScore ?? "—"}</td>
                   <td className="px-4 py-3 text-xs text-muted">{timeAgo(s.createdAt)}</td>
                 </tr>
               ))}
@@ -115,7 +111,7 @@ export default function AdminPage() {
       {tab === "audit" && (
         <div className="panel overflow-x-auto !p-0">
           <table className="w-full text-sm">
-            <thead><tr className="border-b border-line text-left text-xs uppercase text-muted">
+            <thead><tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
               <th className="px-4 py-3">Action</th><th className="px-4 py-3">User</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">IP</th><th className="px-4 py-3">When</th>
             </tr></thead>
             <tbody>
@@ -132,7 +128,7 @@ export default function AdminPage() {
           </table>
         </div>
       )}
-    </div>
+    </Page>
   );
 }
 

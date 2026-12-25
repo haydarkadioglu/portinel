@@ -194,15 +194,15 @@ export default function GeneralChatPage() {
   ];
 
   return (
-    <div className="flex h-[calc(100vh-4.5rem)] overflow-hidden rounded-xl border border-line bg-surface/40 backdrop-blur-md">
-      {/* Sessions Sidebar */}
-      <div className="flex w-64 flex-col border-r border-line bg-surface-2/60">
+    <div className="mx-auto flex h-[calc(100dvh-7rem)] max-w-6xl overflow-hidden rounded-xl border border-line bg-surface/40 backdrop-blur-md lg:h-[calc(100dvh-8rem)]">
+      {/* Sessions sidebar: on phones it is a screen of its own. */}
+      <div className={cn("w-full flex-col border-r md:flex md:w-64", activeSessionId ? "hidden" : "flex", "border-line bg-surface-2/60")}>
         <div className="p-3 border-b border-line">
           <button
             onClick={handleNewSession}
             className="btn btn-primary w-full flex items-center justify-center gap-2 !py-2 text-xs"
           >
-            <span>+</span> New Chat
+            <span>+</span> New chat
           </button>
         </div>
 
@@ -228,7 +228,7 @@ export default function GeneralChatPage() {
                 <span className="truncate pr-4 font-medium">{s.title}</span>
                 <span
                   onClick={(e) => handleDeleteSession(e, s.id)}
-                  className="opacity-0 group-hover:opacity-100 p-1 hover:text-danger rounded transition hover:bg-white/[0.08]"
+                  className="rounded p-1 md:opacity-0 md:group-hover:opacity-100 hover:text-danger rounded transition hover:bg-white/[0.08]"
                 >
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6" />
@@ -241,7 +241,12 @@ export default function GeneralChatPage() {
       </div>
 
       {/* Main Chat Workspace */}
-      <div className="flex-1 flex flex-col min-w-0 bg-base/20">
+      <div className={cn("min-w-0 flex-1 flex-col bg-base/20 md:flex", activeSessionId ? "flex" : "hidden")}>
+        {activeSessionId && (
+          <button onClick={() => setActiveSessionId(null)} className="border-b border-line px-4 py-2.5 text-left text-xs text-muted hover:text-ink md:hidden">
+            ← All chats
+          </button>
+        )}
         {error && (
           <div className="bg-danger/10 border-b border-danger/25 text-danger px-4 py-2 text-xs flex justify-between items-center">
             <span>{error}</span>
@@ -262,10 +267,10 @@ export default function GeneralChatPage() {
               </div>
 
               {sessions.length > 0 ? (
-                <p className="text-xs text-muted">Select a chat from the sidebar or click &quot;New Chat&quot; to begin.</p>
+                <p className="text-xs text-muted">Select a chat from the sidebar or click &quot;New chat&quot; to begin.</p>
               ) : (
                 <button onClick={handleNewSession} className="btn btn-primary !py-2 text-xs">
-                  Create First Chat
+                  Start a chat
                 </button>
               )}
             </div>

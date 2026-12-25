@@ -1,3 +1,5 @@
+import { SCAN_TYPE_OPTIONS } from "@/lib/validation";
+
 export function BrandPanel() {
   return (
     <div className="relative hidden overflow-hidden border-r border-line bg-surface lg:block">
@@ -41,9 +43,9 @@ export function BrandPanel() {
         </p>
         <div className="mt-8 grid grid-cols-3 gap-4">
           {[
-            ["13", "Scan modules"],
+            [`${SCAN_TYPE_OPTIONS.length}`, "Scan modules"],
             ["A–F", "Risk grading"],
-            ["∞", "Report exports"],
+            ["3", "Export formats"],
           ].map(([v, l]) => (
             <div key={l} className="panel p-3 text-center">
               <div className="text-xl font-bold text-gradient">{v}</div>

@@ -4,9 +4,10 @@ import { scans } from "@/db/schema";
 import { and, eq, desc, ilike, gte } from "drizzle-orm";
 import { requireUser } from "@/lib/session";
 import { toScanRecord } from "@/lib/scan-service";
-import { Card, EmptyState } from "@/components/ui";
+import { Card, EmptyState, Page } from "@/components/ui";
 import { ShareControl, UnshareAllButton } from "@/components/share-control";
-import { formatDateTime, riskColor } from "@/lib/utils";
+import { LocalTime } from "@/components/local-time";
+import { riskColor } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
@@ -51,34 +52,27 @@ export default async function ReportsPage({
   const sharedCount = records.filter((r) => r.shareToken).length;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Reports</h1>
-          <p className="text-sm text-muted">
-            {records.length} completed report{records.length === 1 ? "" : "s"} · {sharedCount} public.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <UnshareAllButton count={sharedCount} />
-          <Link href="/dashboard/compare" className="btn btn-ghost">Compare scans →</Link>
-        </div>
-      </div>
+    <Page
+      title="Reports"
+      subtitle={`${records.length} completed report${records.length === 1 ? "" : "s"} · ${sharedCount} public`}
+      action={<UnshareAllButton count={sharedCount} />}
+    >
 
       <form className="flex flex-wrap gap-2">
         <input
           name="q"
           defaultValue={q}
-          placeholder="Search target domain or IP…"
+          placeholder="Search targets…"
+          aria-label="Search targets"
           className="input max-w-xs"
         />
-        <select name="grade" defaultValue={gradeFilter || "all"} className="input w-auto">
+        <select name="grade" aria-label="Grade" defaultValue={gradeFilter || "all"} className="input w-auto">
           <option value="all">All grades</option>
           {GRADES.filter((g) => g !== "all").map((g) => (
             <option key={g} value={g}>Grade {g}</option>
           ))}
         </select>
-        <select name="range" defaultValue={rangeObj.id} className="input w-auto">
+        <select name="range" aria-label="Date range" defaultValue={rangeObj.id} className="input w-auto">
           {RANGES.map((r) => (
             <option key={r.id} value={r.id}>{r.label}</option>
           ))}
@@ -110,23 +104,23 @@ export default async function ReportsPage({
                       {r.scanTypes.join(", ")}
                     </span>
                     {r.shareToken && (
-                      <span className="rounded border border-success/30 bg-success/10 px-1.5 py-0.5 text-[0.65rem] text-success">
+                      <span className="badge tone-success">
                         Public
                       </span>
                     )}
                   </div>
                   <div className="text-xs text-muted">
-                    {formatDateTime(r.createdAt)} · {r.openPortCount} open port{r.openPortCount === 1 ? "" : "s"} · {r.scanTypes.length} module{r.scanTypes.length === 1 ? "" : "s"}
+                    <LocalTime value={r.createdAt} /> · {r.openPortCount} open port{r.openPortCount === 1 ? "" : "s"} · {r.scanTypes.length} module{r.scanTypes.length === 1 ? "" : "s"}
                   </div>
                 </div>
                 <div className="text-right">
                   <div className="text-lg font-bold" style={{ color: riskColor(r.riskScore ?? 100) }}>{r.riskScore}</div>
-                  <div className="text-[0.65rem] text-muted">grade {r.grade}</div>
+                  <div className="text-[0.65rem] text-muted">Grade {r.grade}</div>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  <a href={`/api/scans/${r.id}/export?format=md`} className="btn btn-ghost !py-1.5 !text-xs">.md</a>
-                  <a href={`/api/scans/${r.id}/export?format=json`} className="btn btn-ghost !py-1.5 !text-xs">.json</a>
-                  <a href={`/api/scans/${r.id}/export?format=findings`} className="btn btn-ghost !py-1.5 !text-xs">.csv</a>
+                  <a href={`/api/scans/${r.id}/export?format=md`} className="btn btn-ghost !py-1.5 !text-xs">Markdown</a>
+                  <a href={`/api/scans/${r.id}/export?format=json`} className="btn btn-ghost !py-1.5 !text-xs">JSON</a>
+                  <a href={`/api/scans/${r.id}/export?format=findings`} className="btn btn-ghost !py-1.5 !text-xs">Findings CSV</a>
                   <ShareControl id={r.id} shareToken={r.shareToken} />
                 </div>
               </div>
@@ -134,6 +128,6 @@ export default async function ReportsPage({
           ))}
         </div>
       )}
-    </div>
+    </Page>
   );
 }

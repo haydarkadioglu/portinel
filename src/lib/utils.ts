@@ -22,7 +22,7 @@ export function timeAgo(input: string | Date): string {
   return `${Math.round(mo / 12)}y ago`;
 }
 
-export function formatDateTime(input: string | Date): string {
+export function formatDateTime(input: string | Date, timeZone?: string): string {
   const date = typeof input === "string" ? new Date(input) : input;
   return date.toLocaleString("en-US", {
     month: "short",
@@ -30,6 +30,17 @@ export function formatDateTime(input: string | Date): string {
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+    timeZone,
+  });
+}
+
+/** Calendar dates such as certificate expiry, the same for every reader. */
+export function formatDate(input: string | Date): string {
+  return new Date(input).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
   });
 }
 
@@ -47,9 +58,9 @@ export const SEVERITY_CLASS: Record<Severity, string> = {
 
 export const SEVERITY_DOT: Record<Severity, string> = {
   critical: "#f43f5e",
-  high: "#fb7185",
+  high: "#fb923c",
   medium: "#fbbf24",
-  low: "#34d399",
+  low: "#60a5fa",
   info: "#94a3b8",
 };
 
@@ -61,10 +72,11 @@ export const SEVERITY_ORDER: Severity[] = [
   "info",
 ];
 
+// Steps follow the grades in ai.ts: A/B green, C yellow, D orange, F red.
 export function riskColor(score: number): string {
   if (score >= 80) return "#34d399";
-  if (score >= 65) return "#fbbf24";
-  if (score >= 45) return "#fb923c";
+  if (score >= 70) return "#fbbf24";
+  if (score >= 55) return "#fb923c";
   return "#f43f5e";
 }
 

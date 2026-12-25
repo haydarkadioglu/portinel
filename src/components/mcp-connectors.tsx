@@ -162,7 +162,7 @@ export function McpConnectorsPanel() {
                     <div className="flex items-center gap-2">
                       <span className={cn("h-2.5 w-2.5 rounded-full", connected ? "animate-pulse bg-success shadow-[0_0_8px_#34d399]" : c.status === "connecting" ? "animate-pulse bg-warning" : "bg-muted")} />
                       <span className="font-semibold">{c.name}</span>
-                      <span className={cn("badge", connected ? "sev-low" : c.status === "error" ? "sev-critical" : "sev-info")}>{c.status}</span>
+                      <span className={cn("badge", connected ? "tone-success" : c.status === "error" ? "sev-critical" : "sev-info")}>{c.status}</span>
                       {connected && c.tools.length > 0 && <span className="badge sev-info">{c.tools.length} tools</span>}
                     </div>
                     <div className="mt-0.5 truncate font-mono text-xs text-muted">{c.url}</div>
