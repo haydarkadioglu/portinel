@@ -2,7 +2,6 @@
 // scan-service.ts — Scan orchestration: validate → scan → analyze → persist.
 // Acts as the application layer over the scanner engine and analysis engine.
 // ============================================================================
-import { randomUUID } from "crypto";
 import { db } from "@/db";
 import { scans, users } from "@/db/schema";
 import { eq, desc, and, sql, ilike } from "drizzle-orm";
@@ -103,7 +102,7 @@ export async function createScan(
       targetType: parsed.target.type,
       scanTypes: input.scanTypes,
       status: "queued",
-      shareToken: randomUUID().replace(/-/g, ""),
+      shareToken: null, // private until the owner shares it
       parentId: input.parentId ?? null,
       rootId,
       label: input.label ?? null,
@@ -238,6 +237,15 @@ export async function getScanByShareToken(
     .where(eq(scans.shareToken, token))
     .limit(1);
   return row ? toScanRecord(row) : null;
+}
+
+/**
+ * The report behind /r/<key>. A share token opens it for anyone; a scan id
+ * opens it only for the owner, so private reports have a link too.
+ */
+export async function getReportForLink(key: string, viewerId?: string): Promise<ScanRecord | null> {
+  if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(key)) return viewerId ? getScan(key, viewerId) : null;
+  return getScanByShareToken(key);
 }
 
 export interface ScanDiff {

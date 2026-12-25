@@ -16,6 +16,16 @@ export interface ProbeResponse {
   contentType: string;
   finalUrl: string;
   headers: Record<string, string>;
+  /** Raw body, for formats that text decoding would damage. */
+  bytes?: Buffer;
+  /** The body was longer than what was read. */
+  truncated?: boolean;
+}
+
+/** Status line and headers as evidence. Cookie values could be live sessions. */
+export function rawHead(status: number, headers: Record<string, string>): string {
+  const lines = Object.entries(headers).map(([k, v]) => `${k}: ${k === "set-cookie" ? v.replace(/=[^;,]*/, "=<redacted>") : v.slice(0, 300)}`);
+  return [`HTTP ${status}`, ...lines].join("\n").slice(0, 2500);
 }
 
 export function looksLikeHtml(r: Pick<ProbeResponse, "text" | "contentType">): boolean {
@@ -85,6 +95,7 @@ export interface PathMatch {
   evidence: string;
   /** The signature that matched, in words. */
   check: string;
+  confidence?: Confidence;
 }
 
 const SECRET_NAME = /pass(?:word|wd)?|secret|token|api[_-]?key|private[_-]?key|access[_-]?key|database_url|credential|dsn/i;
@@ -134,6 +145,28 @@ const rule = (
   return evidence ? { type, severity, cvss, evidence, check } : null;
 };
 
+// Four magic bytes can start any file. A real archive also has a readable first
+// entry and, when the whole file was read, an end-of-archive record.
+function zipMatch(r: ProbeResponse): PathMatch | null {
+  const b = r.bytes ?? Buffer.from(r.text, "latin1");
+  if (b.length < 4 || b.readUInt32LE(0) !== 0x04034b50) return null;
+  const nameLength = b.length >= 30 ? b.readUInt16LE(26) : 0;
+  const name = b.subarray(30, 30 + nameLength).toString("utf8");
+  const validEntry = nameLength > 0 && nameLength <= 1024 && name.length > 0 && b.length >= 30 + nameLength && !/[\x00-\x1f\ufffd]/.test(name) && [0, 8, 9, 12, 14, 93, 95, 98, 99].includes(b.readUInt16LE(8));
+  const end = b.lastIndexOf(Buffer.from([0x50, 0x4b, 5, 6]));
+  if (validEntry && (r.truncated || end > 0))
+    return {
+      type: "Backup archive", severity: "high", cvss: 7.5,
+      evidence: `Valid ZIP archive, first entry: ${name.slice(0, 120)}${end > 0 && b.length >= end + 12 ? `, ${b.readUInt16LE(end + 10)} file(s)` : ""}`,
+      check: end > 0 ? "ZIP entry header and end-of-archive record are both valid" : "ZIP entry header is valid (only the start of the file was read)",
+    };
+  return {
+    type: "File named backup.zip (not a valid archive)", severity: "low", cvss: 2.7, confidence: "tentative",
+    evidence: `${b.length} bytes that start like a ZIP file, but there is no valid archive structure`,
+    check: "ZIP signature is present but the archive structure is not, so this may be a decoy or a damaged file. Open it to see what it contains",
+  };
+}
+
 const sqlDump = rule(
   (r) => /^(?:-- (?:MySQL|MariaDB|PostgreSQL|phpMyAdmin)|\s*(?:CREATE TABLE|INSERT INTO|DROP TABLE)\b)/im.exec(r.text)?.[0].trim(),
   "Database dump", "critical", 9.1, "Body contains SQL dump statements",
@@ -163,7 +196,7 @@ const RAW_RULES: Record<string, (r: ProbeResponse) => PathMatch | null> = {
   "/.hg/requires": rule((r) => /^(?:revlogv1|store|fncache|dotencode)\s*$/m.test(r.text) && r.text.trim().split(/\s+/).slice(0, 4).join(", "), "Mercurial repository", "high", 7.5, "Body lists Mercurial repository requirements"),
   "/.DS_Store": rule((r) => r.text.slice(0, 16).includes("Bud1") && "Bud1 magic bytes", "DS_Store", "low", 3.1, "Body starts with the .DS_Store magic bytes"),
   "/.aws/credentials": rule((r) => /^\s*\[[\w -]+\]/m.test(r.text) && /aws_access_key_id\s*=/i.test(r.text) && "aws_access_key_id=<redacted>", "AWS credentials", "critical", 9.8, "Body is an AWS credentials profile"),
-  "/backup.zip": rule((r) => r.text.startsWith("PK\u0003\u0004") && "ZIP magic bytes PK\\x03\\x04", "Backup archive", "high", 7.5, "Body starts with ZIP magic bytes"),
+  "/backup.zip": zipMatch,
   "/backup.sql": sqlDump,
   "/db.sql": sqlDump,
   "/dump.sql": sqlDump,

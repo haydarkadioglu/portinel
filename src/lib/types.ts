@@ -42,6 +42,13 @@ export interface Proof {
   response?: string;
   checks?: string[];
   reproduce?: string;
+  /** What running `reproduce` should show if the finding is real. */
+  expect?: string;
+  /** Status line and headers exactly as received; cookie values are masked. */
+  headers?: string;
+  /** Hash of the complete body, so the same file can be recognised later. */
+  sha256?: string;
+  capturedAt?: string;
 }
 
 export interface Finding {
@@ -176,6 +183,7 @@ export interface HttpResult {
   bodyBytes: number;
   compression?: string;
   timingMs: number;
+  capturedAt?: string;
 }
 
 export interface SubdomainResult {

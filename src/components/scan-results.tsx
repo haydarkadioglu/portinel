@@ -5,6 +5,7 @@ import type { ScanRecord, Severity, Finding } from "@/lib/types";
 import { Card, SectionTitle, SeverityBadge, MonoLabel } from "@/components/ui";
 import { RiskGauge, PortHeatmap, NetworkGraph, FindingsDonut, BarChart, Timeline } from "@/components/charts";
 import { ConfidenceBadge, IncompleteChecks, ProofBlock } from "@/components/finding-evidence";
+import { ShareControl } from "@/components/share-control";
 import { AiChat } from "@/components/ai-chat";
 import { cn, riskColor, SEVERITY_DOT, timeAgo } from "@/lib/utils";
 
@@ -726,8 +727,6 @@ function AiView({ scan, chat }: { scan: ScanRecord; chat: React.ReactNode }) {
 }
 
 function ExportBar({ scan }: { scan: ScanRecord }) {
-  const [copied, setCopied] = useState(false);
-  const shareUrl = typeof window !== "undefined" ? `${window.location.origin}/r/${scan.shareToken}` : "";
   return (
     <Card className="!py-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -736,13 +735,7 @@ function ExportBar({ scan }: { scan: ScanRecord }) {
         <a href={`/api/scans/${scan.id}/export?format=json`} className="btn btn-ghost !py-1.5 !text-xs">JSON</a>
         <a href={`/api/scans/${scan.id}/export?format=ports`} className="btn btn-ghost !py-1.5 !text-xs">Ports CSV</a>
         <a href={`/api/scans/${scan.id}/export?format=findings`} className="btn btn-ghost !py-1.5 !text-xs">Findings CSV</a>
-        <a href={`/r/${scan.shareToken}`} target="_blank" rel="noreferrer" className="btn btn-ghost !py-1.5 !text-xs">🖨️ Print / PDF</a>
-        <button
-          onClick={() => { navigator.clipboard?.writeText(shareUrl); setCopied(true); setTimeout(() => setCopied(false), 1500); }}
-          className="btn btn-primary !py-1.5 !text-xs"
-        >
-          {copied ? "✓ Copied" : "Share link"}
-        </button>
+        <ShareControl id={scan.id} shareToken={scan.shareToken} />
       </div>
     </Card>
   );

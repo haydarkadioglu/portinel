@@ -26,7 +26,13 @@ test("real leaks are still found, with secrets redacted", () => {
   assert.ok(matchSensitivePath("/.git/config", res("[core]\n\trepositoryformatversion = 0\n")));
   assert.ok(matchSensitivePath("/.svn/entries", res("12\n")));
   assert.ok(matchSensitivePath("/dump.sql", res("-- MySQL dump 10.13\nCREATE TABLE `u` (id int);")));
-  assert.ok(matchSensitivePath("/backup.zip", res("PK\u0003\u0004abc", "application/zip")));
+  const entry = "PK\u0003\u0004\x14\0\0\0\b\0" + "\0".repeat(16) + "\x06\0\0\0db.sql";
+  const end = "PK\u0005\u0006" + "\0".repeat(6) + "\x01\0" + "\0".repeat(10);
+  assert.match(matchSensitivePath("/backup.zip", res(`${entry}data${end}`, "application/zip"))!.evidence, /db\.sql, 1 file/);
+  // Magic bytes followed by plain text are not an archive.
+  const fake = matchSensitivePath("/backup.zip", res("PK\u0003\u0004 (fake backup file) nothing to see here, just text", "application/zip"))!;
+  assert.deepEqual([fake.severity, fake.confidence], ["low", "tentative"]);
+  assert.doesNotMatch(fake.evidence, /nothing to see/);
   assert.ok(matchSensitivePath("/phpinfo.php", res("<title>phpinfo()</title><h1>PHP Version 8.1.2</h1>", "text/html")));
 });
 

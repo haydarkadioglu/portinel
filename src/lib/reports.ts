@@ -73,7 +73,11 @@ export function buildMarkdown(result: ScanResult): string {
       if (f.proof.request) lines.push(`- Request: \`${f.proof.request.replace(/`/g, "'")}\``);
       if (f.proof.response) lines.push(`- Response: \`${f.proof.response.replace(/`/g, "'")}\``);
       for (const c of f.proof.checks ?? []) lines.push(`- Check: ${c}`);
+      if (f.proof.capturedAt) lines.push(`- Captured: ${f.proof.capturedAt}`);
+      if (f.proof.sha256) lines.push(`- SHA-256 of the body: \`${f.proof.sha256}\``);
+      if (f.proof.headers) lines.push("", "Raw response headers:", "", "```http", f.proof.headers.replace(/```/g, "'''"), "```");
       if (f.proof.reproduce) lines.push("", "Reproduce:", "", "```sh", f.proof.reproduce, "```");
+      if (f.proof.expect) lines.push("", `Expected result: ${f.proof.expect}`);
     }
     if (f.impact) lines.push(`**Impact:** ${f.impact}`);
     lines.push("");

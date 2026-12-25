@@ -67,6 +67,7 @@ import {
   parseCookies,
   parseDmarc,
   parseSpf,
+  rawHead,
   shellQuote,
   type ProbeResponse,
   type ServiceId,
@@ -750,6 +751,7 @@ async function probeHttp(baseUrl: string): Promise<HttpResult | null> {
     bodyBytes,
     compression: headers["content-encoding"],
     timingMs: Date.now() - t0,
+    capturedAt: new Date(t0).toISOString(),
   };
 }
 
@@ -823,13 +825,23 @@ async function fetchPage(
       }
       const maxChars = opts.maxChars ?? 50000;
       // A UTF-8 character takes up to 3 bytes per UTF-16 unit.
-      const text = decodeText((await readBody(resp, maxChars * 3)).data).slice(0, maxChars);
-      return { status: resp.status, text, contentType: resp.headers.get("content-type") || "", finalUrl: current, headers: headerMap(resp) };
+      const { data, truncated } = await readBody(resp, maxChars * 3);
+      const text = decodeText(data).slice(0, maxChars);
+      return { status: resp.status, text, bytes: data, truncated, contentType: resp.headers.get("content-type") || "", finalUrl: current, headers: headerMap(resp) };
     }
     return null;
   };
   return withTimeout(run().catch(() => null), ms, null);
 }
+
+const sha256 = (r: ProbeResponse) => createHash("sha256").update(r.bytes ?? r.text).digest("hex");
+
+/** What was received, without the body: it may hold the very secrets we report. */
+const evidenceOf = (r: ProbeResponse): Pick<Proof, "headers" | "sha256" | "capturedAt"> => ({
+  headers: rawHead(r.status, r.headers),
+  ...(!r.truncated && { sha256: sha256(r) }),
+  capturedAt: new Date().toISOString(),
+});
 
 // fetch() forbids TRACE, so use the raw client. The marker coming back in the
 // body is the proof that the method works.
@@ -855,6 +867,8 @@ export async function probeWebIntel(baseUrl: string, domain: string): Promise<We
 
   // --- robots.txt ---
   const robots = await fetchPage(`${baseUrl}/robots.txt`);
+  // Waiting for every path of a silent host would use up the whole scan time.
+  if (!robots && !(await fetchPage(baseUrl))) return web;
   if (robots && robots.status === 200 && !looksLikeHtml(robots) && /^\s*(?:user-agent|disallow|allow|sitemap)\s*:/im.test(robots.text)) {
     const disallow: string[] = [];
     const sitemapUrls: string[] = [];
@@ -953,24 +967,38 @@ export async function probeWebIntel(baseUrl: string, domain: string): Promise<We
     const match = matchSensitivePath(path, r);
     // Without a baseline only a content signature can be trusted.
     if (!match && !baselines.length) return null;
-    return { path, url, r, match, panel: isLoginPanel(path, r) };
+    // A whole directory may share one answer, such as 401 for all of /api/*.
+    const dir = path.slice(0, path.lastIndexOf("/"));
+    if (!match && dir) {
+      const sibling = await fetchPage(`${baseUrl}${dir}/${randomHex(14)}`, 4000);
+      if (sibling && isGenericResponse(r, url, [sibling])) return null;
+    }
+    // Ask again: a one-off answer is not something others can check.
+    const again = match && (await fetchPage(url, 4000));
+    const repeated = !!again && matchSensitivePath(path, again)?.type === match!.type;
+    return { path, url, r, match, repeated, same: repeated && sha256(again) === sha256(r), panel: isLoginPanel(path, r) };
   });
   const seenTypes = new Set<string>();
   for (const hit of pathResults) {
     if (!hit) continue;
-    const { path, url, r, match, panel } = hit;
+    const { path, url, r, match, panel, repeated, same } = hit;
     web.discoveredPaths.push({ path, status: r.status, size: r.text.length, title: pageTitle(r.text), interesting: !!match && match.severity !== "info" });
     const proof: Proof = {
       request: `GET ${url}`,
-      response: `HTTP ${r.status} · ${r.contentType || "no content-type"} · ${r.text.length} chars`,
-      checks: [...(match ? [match.check] : []), verification],
-      reproduce: `curl -sS -i ${shellQuote(url)}`,
+      response: `HTTP ${r.status} · ${r.contentType || "no content-type"} · ${r.truncated ? "more than " : ""}${r.bytes?.length ?? r.text.length} bytes`,
+      checks: [
+        ...(match ? [match.check, same ? "Requested twice: both answers were identical" : repeated ? "Requested twice: the content matched both times" : "A second request did NOT return the same content; check by hand"] : []),
+        verification,
+      ],
+      ...evidenceOf(r),
+      reproduce: match && !r.truncated ? `curl -sS ${shellQuote(url)} | sha256sum` : `curl -sS -i ${shellQuote(url)}`,
+      expect: match && !r.truncated ? `${sha256(r)} (as long as the file has not changed). To read it: curl -sS -i ${shellQuote(url)}` : `HTTP ${r.status}`,
     };
     if (panel) web.loginPanels!.push({ path, url, title: pageTitle(r.text), proof });
     // /.git/HEAD and /.git/config are one exposure, not two.
     if (!match || seenTypes.has(match.type)) continue;
     seenTypes.add(match.type);
-    web.sourceDisclosure.push({ type: match.type, url, status: r.status, evidence: match.evidence, severity: match.severity, cvss: match.cvss, confidence: "confirmed", proof });
+    web.sourceDisclosure.push({ type: match.type, url, status: r.status, evidence: match.evidence, severity: match.severity, cvss: match.cvss, confidence: repeated ? (match.confidence ?? "confirmed") : "tentative", proof });
   }
 
   // --- JavaScript bundle discovery ---
@@ -999,7 +1027,7 @@ export async function probeWebIntel(baseUrl: string, domain: string): Promise<We
     for (const s of findJsSecrets(r.text)) {
       web.sourceDisclosure.push({
         type: `Secret in JS (${s.name})`, url: jsUrl, status: 200, evidence: s.redacted, severity: s.severity, cvss: s.cvss, confidence: s.confidence, note: s.note,
-        proof: { request: `GET ${jsUrl}`, response: `HTTP 200 · ${r.contentType}`, checks: [`Value matches the ${s.name} format and is not a placeholder`, s.note], reproduce: `curl -sS ${shellQuote(jsUrl)}` },
+        proof: { request: `GET ${jsUrl}`, response: `HTTP 200 · ${r.contentType}`, checks: [`Value matches the ${s.name} format and is not a placeholder`, s.note], ...evidenceOf(r), reproduce: `curl -sS ${shellQuote(jsUrl)}`, expect: `A value that starts like ${s.redacted}` },
       });
     }
     const mapUrl = `${jsUrl.split("?")[0]}.map`;
@@ -1009,7 +1037,7 @@ export async function probeWebIntel(baseUrl: string, domain: string): Promise<We
       web.sourceDisclosure.push({
         type: "JavaScript Source Map", url: mapUrl, status: 200, severity: full ? "low" : "info", cvss: full ? 3.1 : 0, confidence: "confirmed",
         evidence: `Source map v3${full ? " including original source code (sourcesContent)" : " without embedded sources"}`,
-        proof: { request: `GET ${mapUrl}`, response: `HTTP 200 · ${map.contentType}`, checks: ["Body is a version 3 source map"], reproduce: `curl -sS ${shellQuote(mapUrl)}` },
+        proof: { request: `GET ${mapUrl}`, response: `HTTP 200 · ${map.contentType}`, checks: ["Body is a version 3 source map"], ...evidenceOf(map), reproduce: `curl -sS ${shellQuote(mapUrl)} | head -c 300`, expect: 'JSON that contains "version":3' },
       });
     }
   });
@@ -1581,6 +1609,7 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
     probes += 30;
     const scheme = httpResults.find((h) => h.scheme === "https") ? "https" : "http";
     web = await probeWebIntel(`${scheme}://${webHost}`, webHost);
+    if (!web.robotsTxt) errors.push(`${scheme}://${webHost} did not answer, so path, CORS and JavaScript checks were skipped.`);
   }
 
   // Subdomains
@@ -1613,7 +1642,7 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
     proof?: Proof;
   }) =>
     findings.push(
-      makeFinding(f.severity, f.category, f.title, f.description, f.fix, f.evidence, f.impact, f.cvss, f.method, f.confidence ?? "confirmed", f.proof),
+      makeFinding(f.severity, f.category, f.title, f.description, f.fix, f.evidence, f.impact, f.cvss, f.method, f.confidence ?? "confirmed", f.proof && { capturedAt: new Date().toISOString(), ...f.proof }),
     );
 
   // Subdomain takeover: a CNAME to a claimable service whose target is
@@ -1678,7 +1707,8 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
       request: `TLS ClientHello → ${at}${sni ? ` (SNI ${s.host})` : ""}`,
       response: `${s.tlsVersion} · ${s.cipherName} · CN=${s.subjectCN} · issuer ${s.issuerCN} · ${s.validFrom} → ${s.validTo}`,
       checks: [s.trustError ? `Verification error: ${s.trustError}` : "Certificate chain verified"],
-      reproduce: `openssl s_client -connect ${at}${sni} </dev/null | openssl x509 -noout -subject -issuer -dates -ext subjectAltName`,
+      reproduce: `openssl s_client -connect ${at}${sni} </dev/null | openssl x509 -noout -subject -issuer -dates -serial -ext subjectAltName`,
+      expect: `serial=${s.serialNumber} · CN=${s.subjectCN} · notAfter ${s.validTo}`,
     };
     const tlsFinding = (f: Omit<Parameters<typeof report>[0], "category" | "method" | "proof">) => report({ ...f, category: "ssl", method, proof });
     const expiry = certExpiryStatus(s.validFrom, s.validTo);
@@ -1704,11 +1734,14 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
 
   // --- HTTP --------------------------------------------------------------------
   const describe = (h: HttpResult) => `HTTP ${h.statusCode} from ${h.finalUrl}`;
-  const httpProof = (h: HttpResult, checks: string[]): Proof => ({
+  const httpProof = (h: HttpResult, checks: string[], expect?: string): Proof => ({
     request: `GET ${h.url}`,
     response: [...h.redirects.map((r) => `${r.status} → ${r.location}`), describe(h)].join(" · "),
     checks,
-    reproduce: `curl -sSIL ${shellQuote(h.url)}`,
+    headers: rawHead(h.statusCode, h.headers),
+    capturedAt: h.capturedAt,
+    reproduce: `curl -sSL -o /dev/null -D - ${shellQuote(h.url)}`,
+    expect,
   });
   const onTarget = (url: string) => {
     const h = new URL(url).hostname;
@@ -1724,7 +1757,7 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
       impact: "Traffic can be read or changed on the network.",
       evidence: `${plainHttp.url} → HTTP ${plainHttp.statusCode} at ${plainHttp.finalUrl}`,
       method: `Requested ${plainHttp.url} and followed redirects; the final page was still plain HTTP.`,
-      proof: httpProof(plainHttp, ["Final URL is http://", "Status is 2xx, so real content is served"]),
+      proof: httpProof(plainHttp, ["Final URL is http://", "Status is 2xx, so real content is served"], "HTTP 200 and no Location header that points to https://"),
     });
 
   const primaryHttp = httpResults.find((h) => h.scheme === "https") || httpResults[0];
@@ -1743,7 +1776,7 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
     if (primaryHttp.isHtml && !primaryHttp.securityHeaders["x-frame-options"] && !/frame-ancestors\s/i.test(csp)) missing.push("X-Frame-Options / frame-ancestors");
     if (!/nosniff/i.test(primaryHttp.headers["x-content-type-options"] || "")) missing.push("X-Content-Type-Options");
     if (missing.length)
-      report({ severity: missing.length > 2 ? "medium" : "low", category: "misconfig", title: `Missing security headers (${missing.length})`, description: `The response has no ${missing.join(", ")}. These are hardening measures; their absence is not a vulnerability by itself.`, fix: "Configure the web server to send the recommended headers.", evidence: `Absent from ${describe(primaryHttp)}: ${missing.join(", ")}`, method, proof: httpProof(primaryHttp, missing.map((m) => `${m}: not present`)) });
+      report({ severity: missing.length > 2 ? "medium" : "low", category: "misconfig", title: `Missing security headers (${missing.length})`, description: `The response has no ${missing.join(", ")}. These are hardening measures; their absence is not a vulnerability by itself.`, fix: "Configure the web server to send the recommended headers.", evidence: `Absent from ${describe(primaryHttp)}: ${missing.join(", ")}`, method, proof: httpProof(primaryHttp, missing.map((m) => `${m}: not present`), `None of these headers in the output: ${missing.join(", ")}`) });
     const hsts = primaryHttp.headers["strict-transport-security"];
     const maxAge = Number(/max-age="?(\d+)/i.exec(hsts || "")?.[1] ?? 0);
     if (isHttps && hsts && maxAge < 15768000)
@@ -1755,9 +1788,9 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
     if (cookies.length)
       report({ severity: "medium", category: "misconfig", confidence: "firm", title: `${cookies.length} session cookie(s) missing security flags`, description: "Cookies that look like session cookies lack flags that protect them from theft.", fix: "Set Secure and HttpOnly on session cookies.", evidence: cookies.map((c) => `${c.name}: missing ${c.missing.join(" + ")}`).slice(0, 5).join("; "), method: `Parsed Set-Cookie headers from ${describe(primaryHttp)}. Only session-like names are checked; CSRF and preference cookies are ignored.`, proof: httpProof(primaryHttp, cookies.map((c) => `${c.name} lacks ${c.missing.join(", ")}`)) });
     if (primaryHttp.poweredBy)
-      report({ severity: "info", category: "info", title: "Technology disclosure via X-Powered-By", description: `The server names its stack: ${primaryHttp.poweredBy}.`, fix: "Remove the X-Powered-By header.", evidence: `X-Powered-By: ${primaryHttp.poweredBy}`, method });
+      report({ severity: "info", category: "info", title: "Technology disclosure via X-Powered-By", description: `The server names its stack: ${primaryHttp.poweredBy}.`, fix: "Remove the X-Powered-By header.", evidence: `X-Powered-By: ${primaryHttp.poweredBy}`, method, proof: httpProof(primaryHttp, ["Header is present"], `X-Powered-By: ${primaryHttp.poweredBy}`) });
     if (primaryHttp.server && /\d/.test(primaryHttp.server))
-      report({ severity: "info", category: "info", title: "Server header discloses a version", description: `Server: ${primaryHttp.server}.`, fix: "Hide the version (e.g. server_tokens off).", evidence: `Server: ${primaryHttp.server}`, method });
+      report({ severity: "info", category: "info", title: "Server header discloses a version", description: `Server: ${primaryHttp.server}.`, fix: "Hide the version (e.g. server_tokens off).", evidence: `Server: ${primaryHttp.server}`, method, proof: httpProof(primaryHttp, ["Header contains a version number"], `Server: ${primaryHttp.server}`) });
     const title = primaryHttp.title || "";
     if (isDefaultPage(title))
       report({ severity: "low", category: "exposure", title: "Default web server page", description: `The host serves an unconfigured default page: "${title}".`, fix: "Deploy the intended site or take the host offline.", evidence: `<title>${title}</title>`, method, proof: httpProof(primaryHttp, ["Title is a known default page title"]) });

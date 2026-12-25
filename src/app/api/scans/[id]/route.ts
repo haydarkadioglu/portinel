@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { scans } from "@/db/schema";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { getCurrentUser } from "@/lib/session";
 import { hasPermission } from "@/lib/rbac";
 import { getScan, toScanRecord } from "@/lib/scan-service";
@@ -29,12 +30,18 @@ export async function PATCH(
   const { id } = await params;
   const body = await req.json().catch(() => null);
   const archived = typeof body?.archived === "boolean" ? body.archived : undefined;
-  if (archived === undefined)
+  const shared = typeof body?.shared === "boolean" ? body.shared : undefined;
+  if (archived === undefined && shared === undefined)
     return NextResponse.json({ error: "Nothing to update." }, { status: 400 });
 
   const [updated] = await db
     .update(scans)
-    .set({ archived })
+    .set({
+      ...(archived !== undefined && { archived }),
+      // Dropping the token kills the old link; sharing again makes a new one.
+      ...(shared === false && { shareToken: null }),
+      ...(shared === true && { shareToken: sql`coalesce(${scans.shareToken}, ${randomUUID().replace(/-/g, "")})` }),
+    })
     .where(and(eq(scans.id, id), eq(scans.userId, user.id)))
     .returning();
   if (!updated) return NextResponse.json({ error: "Scan not found" }, { status: 404 });

@@ -6,7 +6,6 @@
 // The handle is unref'd so it never blocks process shutdown. In a multi-
 // instance deployment, guard this with a distributed lock (e.g. Redis).
 // ============================================================================
-import { randomUUID } from "crypto";
 import { db } from "@/db";
 import { scans, scheduledScans } from "@/db/schema";
 import { eq, and, lte } from "drizzle-orm";
@@ -51,7 +50,7 @@ export function startScheduler(): void {
             targetType: "domain",
             scanTypes: coerceScanTypes(job.scanTypes),
             status: "queued",
-            shareToken: randomUUID().replace(/-/g, ""),
+            shareToken: null, // private until the owner shares it
           })
           .returning();
 

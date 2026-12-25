@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getScanByShareToken } from "@/lib/scan-service";
+import { getReportForLink } from "@/lib/scan-service";
+import { getCurrentUser } from "@/lib/session";
 import { Logo, SeverityBadge, Card } from "@/components/ui";
 import { RiskGauge, FindingsDonut } from "@/components/charts";
 import { ConfidenceBadge, IncompleteChecks, ProofBlock } from "@/components/finding-evidence";
@@ -9,6 +10,8 @@ import { riskColor, formatDateTime } from "@/lib/utils";
 import type { Severity } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
+// Reports list weaknesses, so search engines must not index them.
+export const metadata = { robots: { index: false, follow: false }, referrer: "no-referrer" as const };
 
 export default async function SharedReportPage({
   params,
@@ -16,7 +19,8 @@ export default async function SharedReportPage({
   params: Promise<{ token: string }>;
 }) {
   const { token } = await params;
-  const scan = await getScanByShareToken(token);
+  const viewer = await getCurrentUser().catch(() => null);
+  const scan = await getReportForLink(token, viewer?.id);
   if (!scan || !scan.results) notFound();
   const r = scan.results;
   const openPorts = r.ports.filter((p) => p.state === "open");

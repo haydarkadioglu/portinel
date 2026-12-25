@@ -1,5 +1,6 @@
 // End-to-end web probe tests against simulated sites (no network).
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import net from "node:net";
 import { afterEach, test } from "node:test";
 import { outbound, type SafeFetchInit } from "./safe-net";
@@ -74,4 +75,31 @@ test("ports: a greeting verifies the service, silence does not", async () => {
   assert.deepEqual([a.state, a.id.service, a.id.verified, a.id.version], ["open", "ssh", true, "9.6p1"]);
   assert.deepEqual([b.state, b.id.verified], ["open", false]);
   assert.equal(c.state, "closed");
+});
+
+test("a directory that answers everything alike is not a discovery", async () => {
+  serve((p) => (p === "/" ? html(SHELL) : p.startsWith("/api/") ? new Response('{"error":"Unauthorized"}', { status: 401, headers: { "content-type": "application/json" } }) : html("Not found", 404)));
+  assert.deepEqual((await scan()).discoveredPaths, []);
+});
+
+test("a silent host is given up early", async () => {
+  let asked = 0;
+  outbound.fetch = async () => { asked++; throw new Error("timeout"); };
+  const w = await scan();
+  assert.equal(asked, 2);
+  assert.equal(w.robotsTxt, undefined);
+});
+
+test("an exposed file is requested twice and carries checkable evidence", async () => {
+  let n = 0;
+  serve((p) => p === "/" ? html(SHELL) : p === "/.env" ? new Response("API_SECRET=topsecretvalue\n", { headers: { "content-type": "text/plain", "set-cookie": "sid=livesession; Path=/" } }) : p === "/id_rsa" && n++ === 0 ? new Response("-----BEGIN PRIVATE KEY-----\n" + "QUJD".repeat(40) + "\n-----END PRIVATE KEY-----\n") : html("Not found", 404));
+  const w = await scan();
+  const env = w.sourceDisclosure.find((d) => d.type === "Environment file")!;
+  assert.equal(env.confidence, "confirmed");
+  assert.equal(env.proof!.sha256, createHash("sha256").update("API_SECRET=topsecretvalue\n").digest("hex"));
+  assert.match(env.proof!.headers!, /^HTTP 200\n/);
+  assert.ok(env.proof!.checks!.some((c) => /both answers were identical/.test(c)));
+  assert.doesNotMatch(JSON.stringify(w), /topsecretvalue|livesession/);
+  // It answered only once, so it must not be called confirmed.
+  assert.equal(w.sourceDisclosure.find((d) => d.type === "Private key")!.confidence, "tentative");
 });

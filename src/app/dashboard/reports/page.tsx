@@ -5,7 +5,7 @@ import { and, eq, desc, ilike, gte } from "drizzle-orm";
 import { requireUser } from "@/lib/session";
 import { toScanRecord } from "@/lib/scan-service";
 import { Card, EmptyState } from "@/components/ui";
-import { CopyLink } from "@/components/copy-link";
+import { ShareControl, UnshareAllButton } from "@/components/share-control";
 import { formatDateTime, riskColor } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
@@ -56,10 +56,13 @@ export default async function ReportsPage({
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Reports</h1>
           <p className="text-sm text-muted">
-            {records.length} completed report{records.length === 1 ? "" : "s"} · {sharedCount} active share link{sharedCount === 1 ? "" : "s"}.
+            {records.length} completed report{records.length === 1 ? "" : "s"} · {sharedCount} public.
           </p>
         </div>
-        <Link href="/dashboard/compare" className="btn btn-ghost">Compare scans →</Link>
+        <div className="flex flex-wrap gap-2">
+          <UnshareAllButton count={sharedCount} />
+          <Link href="/dashboard/compare" className="btn btn-ghost">Compare scans →</Link>
+        </div>
       </div>
 
       <form className="flex flex-wrap gap-2">
@@ -108,7 +111,7 @@ export default async function ReportsPage({
                     </span>
                     {r.shareToken && (
                       <span className="rounded border border-success/30 bg-success/10 px-1.5 py-0.5 text-[0.65rem] text-success">
-                        Shared
+                        Public
                       </span>
                     )}
                   </div>
@@ -124,12 +127,7 @@ export default async function ReportsPage({
                   <a href={`/api/scans/${r.id}/export?format=md`} className="btn btn-ghost !py-1.5 !text-xs">.md</a>
                   <a href={`/api/scans/${r.id}/export?format=json`} className="btn btn-ghost !py-1.5 !text-xs">.json</a>
                   <a href={`/api/scans/${r.id}/export?format=findings`} className="btn btn-ghost !py-1.5 !text-xs">.csv</a>
-                  {r.shareToken && (
-                    <>
-                      <a href={`/r/${r.shareToken}`} target="_blank" rel="noreferrer" className="btn btn-ghost !py-1.5 !text-xs">View</a>
-                      <CopyLink token={r.shareToken} />
-                    </>
-                  )}
+                  <ShareControl id={r.id} shareToken={r.shareToken} />
                 </div>
               </div>
             </Card>

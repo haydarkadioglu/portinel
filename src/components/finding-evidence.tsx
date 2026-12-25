@@ -48,7 +48,16 @@ export function ProofBlock({ proof }: { proof: Proof }) {
           </dd>
         </div>
       )}
+      {row("Captured", proof.capturedAt && `${proof.capturedAt.slice(0, 19).replace("T", " ")} UTC`)}
+      {row("SHA-256", proof.sha256)}
       {row("Reproduce", proof.reproduce)}
+      {row("Expected", proof.expect)}
+      {proof.headers && (
+        <details>
+          <summary className="cursor-pointer text-muted">Raw response headers</summary>
+          <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-all rounded bg-black/30 p-2 font-mono text-[0.7rem]">{proof.headers}</pre>
+        </details>
+      )}
     </dl>
   );
 }
