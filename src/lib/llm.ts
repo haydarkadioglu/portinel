@@ -69,9 +69,9 @@ function buildScanContext(scan: ScanResult): string {
   }
 
   if (scan.vulnerabilities.length) {
-    lines.push(`VULNERABILITIES (${scan.vulnerabilities.length}):`);
+    lines.push(`POSSIBLE CVES (${scan.vulnerabilities.length}) - matched by version only, NOT tested; never present them as confirmed:`);
     scan.vulnerabilities.slice(0, 12).forEach((v) =>
-      lines.push(`  - ${v.cve} (CVSS ${v.cvss}, ${v.severity}${v.exploit ? ", EXPLOIT" : ""}) ${v.title} [${v.product}${v.version ? ` ${v.version}` : ""}]`),
+      lines.push(`  - ${v.cve} (CVSS ${v.cvss}, ${v.severity}${v.exploit ? ", public exploit code" : ""}${v.backportLikely ? ", distro package, likely patched" : ""}) ${v.title} [${v.product}${v.version ? ` ${v.version}` : ""}]`),
     );
   }
 

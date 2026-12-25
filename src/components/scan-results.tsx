@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { ScanRecord, Severity, Finding } from "@/lib/types";
 import { Card, SectionTitle, SeverityBadge, MonoLabel } from "@/components/ui";
 import { RiskGauge, PortHeatmap, NetworkGraph, FindingsDonut, BarChart, Timeline } from "@/components/charts";
+import { ConfidenceBadge, IncompleteChecks, ProofBlock } from "@/components/finding-evidence";
 import { AiChat } from "@/components/ai-chat";
 import { cn, riskColor, SEVERITY_DOT, timeAgo } from "@/lib/utils";
 
@@ -41,6 +42,7 @@ export function ScanResults({ scan }: { scan: ScanRecord }) {
 
   return (
     <div className="space-y-6">
+      <IncompleteChecks errors={r.meta.errors} />
       <div className="flex flex-wrap gap-1.5 border-b border-line pb-px">
         {TABS.map((t) => (
           <button
@@ -204,7 +206,7 @@ function VulnsView({ scan }: { scan: ScanRecord }) {
     <Card>
       <SectionTitle
         title={`Vulnerability intelligence (${vulns.length})`}
-        subtitle={`${exploitable} with public exploits — matched against the CVE database`}
+        subtitle={`${exploitable} with public exploit code — matched by version only, not tested`}
         icon={<span>🧨</span>}
       />
       <div className="space-y-3">
@@ -228,6 +230,7 @@ function VulnsView({ scan }: { scan: ScanRecord }) {
               <div className="flex flex-wrap items-center gap-2">
                 <code className="rounded border border-line bg-black/40 px-1.5 py-0.5 font-mono text-xs text-brand">{v.cve}</code>
                 <SeverityBadge severity={v.severity} />
+                <ConfidenceBadge confidence={v.confidence} />
                 {v.exploit && <span className="badge sev-critical">⚡ exploit</span>}
                 {v.port && <span className="text-xs text-muted">port {v.port}</span>}
               </div>
@@ -235,7 +238,8 @@ function VulnsView({ scan }: { scan: ScanRecord }) {
               <p className="mt-0.5 text-xs text-muted">{v.description}</p>
               <div className="mt-1 text-[0.7rem] text-muted">
                 Affected: <span className="text-brand">{v.product}{v.version ? ` ${v.version}` : ""}</span>
-                {v.exploit && <span className="ml-2 text-danger">⚠ actively exploitable</span>}
+                {v.requires && <span className="ml-2">Also needs: {v.requires}</span>}
+                {v.backportLikely && <span className="ml-2">Distribution package: may already be patched</span>}
               </div>
             </div>
           </div>
@@ -270,7 +274,10 @@ function PortsView({ scan }: { scan: ScanRecord }) {
               <td className="px-5 py-2.5">
                 <span className={cn("badge", p.state === "open" ? "sev-low" : p.state === "filtered" ? "sev-medium" : "sev-info")}>{p.state}</span>
               </td>
-              <td className="px-5 py-2.5">{p.service}</td>
+              <td className="px-5 py-2.5" title={p.proof}>
+                {p.service}
+                {p.state === "open" && p.verified === false && <span className="ml-1.5 text-[0.65rem] text-muted">(guessed from port)</span>}
+              </td>
               <td className="px-5 py-2.5 text-muted">{p.product ? `${p.product}${p.version ? ` ${p.version}` : ""}` : "—"}</td>
               <td className="max-w-xs truncate px-5 py-2.5 font-mono text-[0.7rem] text-muted" title={p.banner}>{p.banner || "—"}</td>
             </tr>
@@ -427,7 +434,7 @@ function WebView({ scan }: { scan: ScanRecord }) {
             </div>
           </div>
         ) : (
-          <p className="text-sm text-muted">No WAF/CDN detected — the origin server is directly exposed.</p>
+          <p className="text-sm text-muted">No known WAF/CDN marker was seen. Some products leave no visible trace.</p>
         )}
       </Card>
 
@@ -455,8 +462,8 @@ function WebView({ scan }: { scan: ScanRecord }) {
           <div className="space-y-2 text-sm">
             <div className="flex items-center justify-between">
               <span className="text-muted">CORS</span>
-              <span className={web.cors.allowed ? "text-danger" : "text-success"}>
-                {web.cors.allowed ? (web.cors.credentials ? "⚠ wildcard + credentials" : "permissive") : "restricted ✓"}
+              <span className={web.cors.reflected ? "text-danger" : web.cors.allowed ? "text-muted" : "text-success"}>
+                {web.cors.reflected ? (web.cors.credentials ? "⚠ any origin + credentials" : "reflects any origin") : web.cors.allowed ? "public (*)" : "restricted ✓"}
               </span>
             </div>
             {web.allowedMethods.length > 0 && (
@@ -466,7 +473,7 @@ function WebView({ scan }: { scan: ScanRecord }) {
                   {web.allowedMethods.map((m) => (
                     <code key={m} className={cn(
                       "rounded px-1.5 py-0.5 font-mono text-[0.65rem]",
-                      ["PUT", "DELETE", "TRACE", "CONNECT"].includes(m) ? "bg-danger/10 text-danger" : "bg-white/5 text-muted"
+                      m === "TRACE" && web.traceConfirmed ? "bg-danger/10 text-danger" : "bg-white/5 text-muted"
                     )}>{m}</code>
                   ))}
                 </div>
@@ -506,12 +513,13 @@ function WebView({ scan }: { scan: ScanRecord }) {
       {/* Source disclosure */}
       {web.sourceDisclosure.length > 0 ? (
         <Card>
-          <SectionTitle title="Source disclosure" subtitle="Critical — exposed repo/config files" icon={<span>🔓</span>} />
+          <SectionTitle title="Source disclosure" subtitle="Content was checked, not just the status code" icon={<span>🔓</span>} />
           <div className="space-y-2">
             {web.sourceDisclosure.map((s, i) => (
               <div key={i} className="rounded-lg border border-danger/30 bg-danger/5 p-3">
                 <div className="flex items-center gap-2">
-                  <span className="badge sev-critical">{s.type}</span>
+                  <span className={cn("badge", `sev-${s.severity ?? "critical"}`)}>{s.type}</span>
+                  <ConfidenceBadge confidence={s.confidence} />
                   <code className="font-mono text-xs text-brand">{s.url}</code>
                 </div>
                 <code className="mt-1 block truncate font-mono text-[0.65rem] text-muted">{s.evidence}</code>
@@ -542,9 +550,13 @@ function DnsView({ scan }: { scan: ScanRecord }) {
             ⚠ Zone transfer (AXFR) permitted
           </div>
           <p className="mt-1 text-xs text-muted">
-            The nameserver {r.zoneTransfer.server} allowed a full zone dump ({r.zoneTransfer.records?.length ?? 0} records).
+            The nameserver {r.zoneTransfer.server} allowed a zone dump, for example: {r.zoneTransfer.records?.join(", ")}.
             This exposes internal hostnames. Restrict AXFR to trusted secondaries.
           </p>
+        </div>
+      ) : r.zoneTransfer.tested === false ? (
+        <div className="mb-3 rounded-lg border border-line p-2 text-xs text-muted">
+          Zone transfer (AXFR) could not be tested: no nameserver answered over TCP.
         </div>
       ) : (
         <div className="mb-3 flex items-center gap-2 rounded-lg border border-success/20 bg-success/5 p-2 text-xs text-success">
@@ -618,7 +630,7 @@ function FindingCard({ f }: { f: Finding }) {
       <button onClick={() => setOpen((o) => !o)} className="flex w-full items-start gap-3 text-left">
         <SeverityBadge severity={f.severity} />
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-semibold">{f.title}</div>
+          <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">{f.title}<ConfidenceBadge confidence={f.confidence} /></div>
           <div className="mt-0.5 line-clamp-2 text-xs text-muted">{f.description}</div>
         </div>
         <span className="text-muted">{open ? "▲" : "▼"}</span>
@@ -634,6 +646,7 @@ function FindingCard({ f }: { f: Finding }) {
           {f.evidence && (
             <div><span className="text-muted">Evidence: </span><code className="break-all font-mono text-brand">{f.evidence}</code></div>
           )}
+          {f.proof && <ProofBlock proof={f.proof} />}
           {f.impact && <div><span className="text-muted">Impact: </span>{f.impact}</div>}
           <div className="rounded-md border border-success/20 bg-success/5 p-2">
             <span className="font-semibold text-success">Recommendation: </span>{f.recommendation}

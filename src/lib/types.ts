@@ -29,6 +29,21 @@ export type ScanType =
   | "web"
   | "cors";
 
+/**
+ * confirmed — the response itself proves it.
+ * firm      — a strong signature matched, but impact was not tested.
+ * tentative — inferred (e.g. from a version number); needs manual checking.
+ */
+export type Confidence = "confirmed" | "firm" | "tentative";
+
+/** What was sent, what came back, and how to see it for yourself. */
+export interface Proof {
+  request?: string;
+  response?: string;
+  checks?: string[];
+  reproduce?: string;
+}
+
 export interface Finding {
   id: string;
   title: string;
@@ -48,6 +63,8 @@ export interface Finding {
   recommendation: string;
   impact?: string;
   cvss?: number; // estimated CVSS v3 base score (0-10)
+  confidence?: Confidence; // absent on scans stored before this existed
+  proof?: Proof;
 }
 
 export interface PortResult {
@@ -58,6 +75,10 @@ export interface PortResult {
   product?: string;
   version?: string;
   banner?: string;
+  verified?: boolean; // the service identified itself
+  unauthenticated?: boolean;
+  authRequired?: boolean;
+  proof?: string;
   confidence: number;
   cvss?: number;
 }
@@ -79,12 +100,16 @@ export interface DetectedVuln {
   cvss: number;
   exploit: boolean;
   description: string;
+  confidence?: Confidence;
+  requires?: string; // precondition that cannot be seen remotely
+  backportLikely?: boolean; // distro package; may already be patched
 }
 
 export interface DnsRecord {
   type: string;
   values: string[];
   ttl?: number;
+  inheritedFrom?: string; // parent domain the record was found on
 }
 
 export interface SslResult {
@@ -106,6 +131,8 @@ export interface SslResult {
   cipherName: string;
   cipherBits: number;
   selfSigned: boolean;
+  trustError?: string; // OpenSSL verification error, if any
+  hostnameMismatch?: boolean;
   wildcard: boolean;
   weakConfigs: string[];
   score: number;
@@ -141,6 +168,8 @@ export interface HttpResult {
   securityHeaders: Record<string, boolean>;
   cookies: CookieInfo[];
   technologies: string[];
+  techEvidence?: Record<string, string>;
+  isHtml?: boolean;
   cms?: string;
   bodyBytes: number;
   compression?: string;
@@ -187,7 +216,19 @@ export interface WebIntel {
   sitemaps: { url: string; entries: number }[];
   securityTxt?: { found: boolean; contacts: string[]; raw?: string };
   discoveredPaths: DiscoveredPath[];
-  sourceDisclosure: { type: string; url: string; status: number; evidence: string }[];
+  sourceDisclosure: {
+    type: string;
+    url: string;
+    status: number;
+    evidence: string;
+    severity?: Severity;
+    cvss?: number;
+    confidence?: Confidence;
+    note?: string;
+    proof?: Proof;
+  }[];
+  loginPanels?: { path: string; url: string; title?: string; proof: Proof }[];
+  traceConfirmed?: boolean;
   cors: { origin: string; allowed: boolean; credentials: boolean; reflected: boolean };
   allowedMethods: string[];
   faviconHash?: string;
@@ -231,7 +272,7 @@ export interface RawScanData {
     os?: OsGuess;
   };
   dns: DnsRecord[];
-  zoneTransfer: { allowed: boolean; records?: string[]; server?: string };
+  zoneTransfer: { allowed: boolean; tested?: boolean; records?: string[]; server?: string };
   ports: PortResult[];
   ssl: SslResult[];
   http: HttpResult[];

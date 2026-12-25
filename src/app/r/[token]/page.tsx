@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { getScanByShareToken } from "@/lib/scan-service";
 import { Logo, SeverityBadge, Card } from "@/components/ui";
 import { RiskGauge, FindingsDonut } from "@/components/charts";
+import { ConfidenceBadge, IncompleteChecks, ProofBlock } from "@/components/finding-evidence";
 import { PrintButton } from "@/components/print-button";
 import { riskColor, formatDateTime } from "@/lib/utils";
 import type { Severity } from "@/lib/types";
@@ -56,6 +57,8 @@ export default async function SharedReportPage({
           </div>
         </Card>
 
+        <IncompleteChecks errors={r.meta.errors} />
+
         <div className="grid gap-6 md:grid-cols-2">
           <Card>
             <h2 className="mb-3 font-semibold">Findings by severity</h2>
@@ -86,6 +89,7 @@ export default async function SharedReportPage({
                   <div className="flex flex-wrap items-center gap-2">
                     <SeverityBadge severity={f.severity} />
                     <span className="text-sm font-medium">{f.title}</span>
+                    <ConfidenceBadge confidence={f.confidence} />
                     {f.cvss !== undefined && f.cvss > 0 && (
                       <span className="ml-auto rounded border border-line px-1.5 py-0.5 font-mono text-[0.65rem] text-muted">
                         CVSS {f.cvss}
@@ -105,6 +109,7 @@ export default async function SharedReportPage({
                       <code className="break-all font-mono text-[0.7rem] text-brand">{f.evidence}</code>
                     </p>
                   )}
+                  {f.proof && <ProofBlock proof={f.proof} />}
                   {f.impact && (
                     <p className="text-xs">
                       <span className="font-semibold text-muted">Impact:</span> {f.impact}

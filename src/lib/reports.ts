@@ -62,12 +62,19 @@ export function buildMarkdown(result: ScanResult): string {
     );
     const metaBits = [`*Category: ${f.category}*`];
     if (f.cvss !== undefined && f.cvss > 0) metaBits.push(`*Estimated CVSS: ${f.cvss}*`);
+    if (f.confidence) metaBits.push(`*Confidence: ${f.confidence}*`);
     lines.push(metaBits.join(" · "));
     lines.push("");
     lines.push(f.description);
     lines.push("");
     if (f.detectionMethod) lines.push(`**How it was detected:** ${f.detectionMethod}`);
-    if (f.evidence) lines.push(`> Evidence: \`${f.evidence}\``);
+    if (f.evidence) lines.push(`> Evidence: \`${f.evidence.replace(/`/g, "'")}\``);
+    if (f.proof) {
+      if (f.proof.request) lines.push(`- Request: \`${f.proof.request.replace(/`/g, "'")}\``);
+      if (f.proof.response) lines.push(`- Response: \`${f.proof.response.replace(/`/g, "'")}\``);
+      for (const c of f.proof.checks ?? []) lines.push(`- Check: ${c}`);
+      if (f.proof.reproduce) lines.push("", "Reproduce:", "", "```sh", f.proof.reproduce, "```");
+    }
     if (f.impact) lines.push(`**Impact:** ${f.impact}`);
     lines.push("");
     lines.push(`**Recommendation:** ${f.recommendation}`);
@@ -102,8 +109,9 @@ export function buildMarkdown(result: ScanResult): string {
     lines.push("");
   }
   if (result.vulnerabilities.length) {
-    lines.push(`## Known Vulnerabilities (${result.vulnerabilities.length})`);
+    lines.push(`## Possible Vulnerabilities (${result.vulnerabilities.length})`);
     const sorted = [...result.vulnerabilities].sort((a, b) => b.cvss - a.cvss);
+    lines.push("_Matched by version number only. None were tested._", "");
     lines.push("| CVE | Product | CVSS | Severity | Exploit | Description |");
     lines.push("| --- | --- | --- | --- | --- | --- |");
     for (const v of sorted)
@@ -118,7 +126,7 @@ export function buildMarkdown(result: ScanResult): string {
   }
   lines.push("## Methodology & Verification Notes");
   lines.push(
-    "All findings in this report are produced by deterministic network probes (DNS lookups, TCP connect handshakes, TLS certificate inspection, and HTTP/HTTPS requests). Each finding includes a **How it was detected** note and raw **Evidence** so results can be independently verified.",
+    "All findings in this report are produced by deterministic network probes (DNS lookups, TCP connect handshakes, TLS certificate inspection, and HTTP/HTTPS requests). Each finding includes a **How it was detected** note and raw **Evidence** so results can be independently verified. Confidence: **confirmed** = the response itself proves it; **firm** = a strong signature matched; **tentative** = inferred, check manually.",
   );
   if (meta.errors.length) {
     lines.push("");
@@ -148,16 +156,18 @@ export function buildPortsCSV(result: ScanResult): string {
 }
 
 export function buildFindingsCSV(result: ScanResult): string {
-  const rows = [["title", "severity", "category", "cvss", "description", "how_detected", "evidence", "recommendation"]];
+  const rows = [["title", "severity", "confidence", "category", "cvss", "description", "how_detected", "evidence", "reproduce", "recommendation"]];
   for (const f of result.findings)
     rows.push([
       f.title,
       f.severity,
+      f.confidence || "",
       f.category,
       f.cvss !== undefined ? String(f.cvss) : "",
       f.description,
       f.detectionMethod || "",
       f.evidence || "",
+      f.proof?.reproduce || "",
       f.recommendation,
     ]);
   return rows.map((r) => r.map(csvCell).join(",")).join("\n");

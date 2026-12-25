@@ -12,9 +12,9 @@
 import { db } from "@/db";
 import { scans, notifications } from "@/db/schema";
 import { eq, desc, lt, and } from "drizzle-orm";
+import { certExpiryStatus } from "./detection";
 import type { ScanResult, Severity } from "./types";
 
-const CERT_WARN_DAYS = 30;
 
 export async function checkAndNotify(
   scanId: string,
@@ -44,19 +44,20 @@ export async function checkAndNotify(
 
   // --- Certificate expiry ----------------------------------------------------
   for (const cert of result.ssl) {
-    if (cert.daysUntilExpiry < 0) {
+    const expiry = certExpiryStatus(cert.validFrom, cert.validTo);
+    if (expiry === "expired") {
       notes.push({
         type: "cert_expired",
         title: "TLS certificate expired",
         text: `${current.target}: the certificate for ${cert.subjectCN} expired ${Math.abs(cert.daysUntilExpiry)} days ago.`,
         severity: "critical",
       });
-    } else if (cert.daysUntilExpiry < CERT_WARN_DAYS) {
+    } else if (expiry !== "ok") {
       notes.push({
         type: "cert_expiring",
         title: "TLS certificate expiring soon",
         text: `${current.target}: certificate for ${cert.subjectCN} expires in ${cert.daysUntilExpiry} days.`,
-        severity: "high",
+        severity: expiry === "urgent" ? "high" : "medium",
       });
     }
   }
@@ -90,7 +91,7 @@ export async function checkAndNotify(
   // --- New services / findings ----------------------------------------------
   const prevFindingTitles = new Set(priorResult?.findings.map((f) => f.title) ?? []);
   const newFindings = result.findings.filter(
-    (f) => f.severity !== "info" && !prevFindingTitles.has(f.title),
+    (f) => f.severity !== "info" && f.confidence !== "tentative" && !prevFindingTitles.has(f.title),
   );
   if (newFindings.length) {
     const critical = newFindings.filter((f) => f.severity === "critical").length;

@@ -106,14 +106,14 @@ function aExploit(scan: ScanResult): string {
   if (exploitable.length) {
     const v = exploitable[0];
     return [
-      `**${v.cve}** has a public exploit (CVSS ${v.cvss}). Here's how an attacker would approach it:`,
+      `**${v.cve}** is a possible match (CVSS ${v.cvss}) based on the version number only; it was not tested. If the host is really affected, an attacker would:`,
       "",
       `1. **Recon:** Confirm ${v.product}${v.version ? ` ${v.version}` : ""} is reachable${v.port ? ` on port ${v.port}` : ""}.`,
       `2. **Weaponize:** A public PoC exists for ${v.cve} — search Exploit-DB / Metasploit for "${v.title}".`,
       `3. **Execute:** ${v.description}`,
-      `4. **Impact:** ${v.exploit ? "Unauthenticated remote code execution / data access is likely." : "Limited exploitation possible."}`,
+      `4. **Precondition:** ${v.requires ?? "none known beyond the version"}.`,
       "",
-      `⚠️ **Defense:** ${v.product} must be upgraded to a patched release immediately. This is actively exploitable.`,
+      `⚠️ **Defense:** ${v.product} should be upgraded to a fixed release. Distribution packages may already contain the fix.`,
     ].join("\n");
   }
   const risky = scan.ports.filter((p) => p.state === "open" && [3306, 5432, 6379, 27017, 9200, 2375, 3389, 23].includes(p.port));
@@ -183,7 +183,7 @@ function aCve(scan: ScanResult): string {
       lines.push(`  Affects: ${v.product}${v.version ? ` ${v.version}` : ""}`);
     });
   const expl = scan.vulnerabilities.filter((v) => v.exploit).length;
-  if (expl) lines.push(`\n${expl} of these have public exploits — treat them as actively exploitable. Ask me "how to exploit" any of them.`);
+  if (expl) lines.push(`\n${expl} of these have public exploits — check them first. They are version matches, not confirmed issues. Ask me "how to exploit" any of them.`);
   return lines.join("\n");
 }
 
@@ -193,7 +193,7 @@ function aSsl(scan: ScanResult): string {
   const lines = [
     `TLS analysis for **${tls.subjectCN}** — grade **${tls.grade}** (${tls.score}/100).`,
     `• Protocol: ${tls.tlsVersion}, cipher: ${tls.cipherName}`,
-    `• Certificate: ${tls.selfSigned ? "self-signed ⚠️" : "valid & trusted"} · expires in ${tls.daysUntilExpiry} days`,
+    `• Certificate: ${tls.selfSigned ? "self-signed ⚠️" : tls.trustError ? `not trusted (${tls.trustError}) ⚠️` : tls.isValid ? "valid & trusted" : "outside validity period ⚠️"} · expires in ${tls.daysUntilExpiry} days`,
     `• Key: ${tls.keyBits || "?"}-bit ${tls.keyType} · signature: ${tls.signatureAlgorithm}`,
   ];
   if (tls.weakConfigs.length) {

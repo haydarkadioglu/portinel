@@ -10,8 +10,10 @@
 import type {
   AiAnalysis,
   AttackSurface,
+  Confidence,
   Finding,
   Improvement,
+  PortResult,
   RawScanData,
   RiskAnalysis,
   ScanResult,
@@ -44,9 +46,14 @@ const SEVERITY_LABEL: Record<Severity, string> = {
 
 export function sortBySeverity(findings: Finding[]): Finding[] {
   return [...findings].sort(
-    (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity],
+    (a, b) =>
+      SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || weightOf(b.confidence) - weightOf(a.confidence),
   );
 }
+
+// An unverified lead must not cost as much as a proven problem.
+const CONFIDENCE_WEIGHT: Record<Confidence, number> = { confirmed: 1, firm: 0.8, tentative: 0.3 };
+const weightOf = (c?: Confidence) => CONFIDENCE_WEIGHT[c ?? "firm"];
 
 function countBySeverity(findings: Finding[]): Record<Severity, number> {
   const c: Record<Severity, number> = {
@@ -77,7 +84,7 @@ function computeRisk(data: RawScanData): RiskAnalysis {
     .filter((f) => f.severity !== "info")
     .map((f) => ({
       reason: f.title,
-      points: SEVERITY_POINTS[f.severity],
+      points: Math.round(SEVERITY_POINTS[f.severity] * weightOf(f.confidence) * 10) / 10,
       severity: f.severity,
     }));
   for (const d of deductions) score -= d.points;
@@ -96,7 +103,7 @@ function computeRisk(data: RawScanData): RiskAnalysis {
   if (tls) {
     if (tls.tlsVersion === "TLSv1.2" || tls.tlsVersion === "TLSv1.3")
       positives.push(`Modern TLS negotiated (${tls.tlsVersion}).`);
-    if (tls.isValid && !tls.selfSigned)
+    if (tls.isValid && !tls.selfSigned && !tls.trustError)
       positives.push("Valid, publicly-trusted TLS certificate.");
     if (tls.daysUntilExpiry >= 30)
       positives.push(
@@ -105,11 +112,11 @@ function computeRisk(data: RawScanData): RiskAnalysis {
   }
   if (data.dns.length) {
     const txt = data.dns.find((r) => r.type === "TXT")?.values.join(" ") ?? "";
-    if (/spf/i.test(txt)) positives.push("SPF record published (anti-spoofing).");
-    if (/dmarc/i.test(txt)) positives.push("DMARC policy published.");
+    if (/v=spf1/i.test(txt)) positives.push("SPF record published (anti-spoofing).");
+    if (data.dns.some((r) => r.type === "DMARC")) positives.push("DMARC policy published.");
   }
   const riskyOpen = data.ports.filter(
-    (p) => p.state === "open" && isRisky(p.port),
+    (p) => isRiskyService(p),
   ).length;
   if (riskyOpen === 0 && data.ports.length)
     positives.push("No high-risk administrative ports exposed.");
@@ -119,12 +126,22 @@ function computeRisk(data: RawScanData): RiskAnalysis {
 }
 
 const RISKY = new Set([
-  21, 23, 25, 110, 135, 139, 389, 445, 512, 513, 514, 873, 1433, 1521, 2049,
-  2375, 2376, 3000, 3306, 3389, 5432, 5900, 6379, 8080, 8443, 9200, 9300,
-  11211, 27017,
+  21, 23, 111, 135, 139, 389, 445, 512, 513, 514, 873, 1433, 1521, 2049, 2375,
+  2376, 3306, 3389, 5432, 5900, 6379, 9042, 9200, 9300, 11211, 27017, 27018,
 ]);
-function isRisky(port: number): boolean {
-  return RISKY.has(port);
+// A risky port number running something else (e.g. a web app) is not risky.
+export function isRiskyService(p: PortResult): boolean {
+  return p.state === "open" && RISKY.has(p.port) && p.service !== "http" && p.service !== "https";
+}
+const KEY_HEADERS = ["strict-transport-security", "content-security-policy", "x-frame-options", "x-content-type-options"];
+function missingKeyHeaders(data: RawScanData): number {
+  const http = data.http.find((h) => h.scheme === "https") ?? data.http[0];
+  if (!http || http.statusCode >= 400) return 0;
+  return KEY_HEADERS.filter((h) => {
+    if (h === "strict-transport-security" && http.scheme !== "https") return false;
+    if (h === "x-frame-options" && /frame-ancestors\s/i.test(http.headers["content-security-policy"] ?? "")) return false;
+    return !http.securityHeaders[h];
+  }).length;
 }
 
 // ---------------------------------------------------------------------------
@@ -132,28 +149,28 @@ function isRisky(port: number): boolean {
 // ---------------------------------------------------------------------------
 function computeAttackSurface(data: RawScanData): AttackSurface {
   const openPorts = data.ports.filter((p) => p.state === "open");
-  const risky = openPorts.filter((p) => isRisky(p.port));
+  const risky = openPorts.filter(isRiskyService);
   const expired = data.ssl.some((s) => s.daysUntilExpiry < 0);
   const weakTls = data.ssl.some(
     (s) => s.tlsVersion === "TLSv1" || s.tlsVersion === "TLSv1.1",
   );
-  const http = data.http[0];
-  const missingHeaders = http
-    ? Object.entries(http.securityHeaders).filter(([, v]) => !v).length
-    : 0;
+  const missingHeaders = missingKeyHeaders(data);
+  const weighted = (severity: Severity) =>
+    data.findings.filter((f) => f.severity === severity).reduce((a, f) => a + weightOf(f.confidence), 0);
+  // CVEs are already counted as findings; add a little for each lead.
+  const cveLeads = data.vulnerabilities.filter((v) => !v.backportLikely);
 
   let score =
     openPorts.length * 2.5 +
     risky.length * 9 +
     data.subdomains.length * 1.5 +
     data.technologies.length * 1.2 +
-    data.findings.filter((f) => f.severity === "critical").length * 25 +
-    data.findings.filter((f) => f.severity === "high").length * 10 +
+    weighted("critical") * 25 +
+    weighted("high") * 10 +
     (expired ? 20 : 0) +
     (weakTls ? 12 : 0) +
     missingHeaders * 3 +
-    data.vulnerabilities.filter((v) => v.exploit).length * 15 +
-    data.vulnerabilities.length * 4 +
+    cveLeads.length * 2 +
     (data.zoneTransfer.allowed ? 30 : 0);
   score = Math.round(score);
 
@@ -176,7 +193,7 @@ function computeAttackSurface(data: RawScanData): AttackSurface {
     factors.push(`${missingHeaders} missing security header(s)`);
   if (data.vulnerabilities.length)
     factors.push(
-      `${data.vulnerabilities.length} known CVE(s) detected${data.vulnerabilities.some((v) => v.exploit) ? " (some with public exploits)" : ""}`,
+      `${data.vulnerabilities.length} possible CVE(s) by version match, not tested`,
     );
   if (data.zoneTransfer.allowed)
     factors.push("DNS zone transfer permitted (full zone leak)");
@@ -233,13 +250,13 @@ function execSummary(data: RawScanData, risk: RiskAnalysis): string {
   if (data.vulnerabilities.length) {
     const exploitable = data.vulnerabilities.filter((v) => v.exploit).length;
     parts.push(
-      `Intelligence matching identified ${data.vulnerabilities.length} known vulnerability (CVE)${exploitable ? `, ${exploitable} with publicly available exploits` : ""}.`,
+      `Version matching suggests ${data.vulnerabilities.length} possible CVE(s)${exploitable ? `, ${exploitable} with public exploit code` : ""}; none were tested.`,
     );
   }
   if (data.zoneTransfer.allowed)
     parts.push("A critical DNS misconfiguration permits unrestricted zone transfers.");
   const top = sortBySeverity(data.findings).find(
-    (f) => f.severity === "critical" || f.severity === "high",
+    (f) => (f.severity === "critical" || f.severity === "high") && f.confidence !== "tentative",
   );
   if (top)
     parts.push(
@@ -286,7 +303,7 @@ function scanSummary(data: RawScanData): string {
 
 function beginnerExplanation(data: RawScanData, risk: RiskAnalysis): string {
   const openPorts = data.ports.filter((p) => p.state === "open").length;
-  const risky = data.ports.filter((p) => p.state === "open" && isRisky(p.port));
+  const risky = data.ports.filter(isRiskyService);
   const tls = data.ssl[0];
   const bits: string[] = [];
   bits.push(
@@ -302,13 +319,11 @@ function beginnerExplanation(data: RawScanData, risk: RiskAnalysis): string {
     );
   if (tls)
     bits.push(
-      tls.isValid && !tls.selfSigned
+      tls.isValid && !tls.trustError && !tls.selfSigned
         ? "Its security certificate (the ID badge proving the site is genuine) is valid and trusted."
         : "Its security certificate has a problem — visitors' browsers may warn the connection isn't trustworthy.",
     );
-  const missing = data.http[0]
-    ? Object.entries(data.http[0].securityHeaders).filter(([, v]) => !v).length
-    : 0;
+  const missing = missingKeyHeaders(data);
   if (missing)
     bits.push(
       `The website is missing ${missing} recommended security settings that act like seatbelts for visitors' browsers.`,
