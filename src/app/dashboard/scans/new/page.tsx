@@ -4,6 +4,8 @@ import { useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { SCAN_TYPE_OPTIONS } from "@/lib/validation";
+import { MAX_BATCH, splitTargets } from "@/lib/batch";
+import { BatchScan, type BatchOptions } from "@/components/batch-scan";
 import { Page, Spinner } from "@/components/ui";
 
 export default function NewScanPage() {
@@ -27,6 +29,8 @@ function NewScanForm({ params }: { params: ReturnType<typeof useSearchParams> })
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [batch, setBatch] = useState<{ targets: string[]; options: BatchOptions } | null>(null);
+  const list = splitTargets(target);
 
   function toggle(id: string) {
     setSelected((s) =>
@@ -42,13 +46,29 @@ function NewScanForm({ params }: { params: ReturnType<typeof useSearchParams> })
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError("");
+    if (list.invalid.length) {
+      setError(`Not a valid or allowed target: ${list.invalid.join(", ")}`);
+      return;
+    }
+    if (!list.targets.length) {
+      setError("Enter at least one target.");
+      return;
+    }
+    if (list.targets.length > MAX_BATCH) {
+      setError(`Up to ${MAX_BATCH} targets at a time; this list has ${list.targets.length}.`);
+      return;
+    }
+    if (list.targets.length > 1) {
+      setBatch({ targets: list.targets, options: { scanTypes: selected, intensity, ports: ports || undefined } });
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetch("/api/scans", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          target,
+          target: list.targets[0],
           scanTypes: selected,
           intensity,
           ports: ports || undefined,
@@ -73,8 +93,10 @@ function NewScanForm({ params }: { params: ReturnType<typeof useSearchParams> })
     }
   }
 
+  if (batch) return <BatchScan targets={batch.targets} options={batch.options} onReset={() => setBatch(null)} />;
+
   return (
-    <Page title="New scan" subtitle="Enter a target and choose what to check.">
+    <Page title="New scan" subtitle="Enter one or more targets and choose what to check.">
       <div className="rounded-xl border border-warning/30 bg-warning/5 p-4 text-xs leading-relaxed text-warning">
         <span className="mb-1 block font-semibold">Only scan what you are allowed to</span>
         By launching this scan, you acknowledge that you have explicit authorization to probe the target system. 
@@ -84,16 +106,17 @@ function NewScanForm({ params }: { params: ReturnType<typeof useSearchParams> })
 
       <form onSubmit={onSubmit} className="panel space-y-6 p-6">
         <div>
-          <label htmlFor="target" className="mb-1.5 block text-xs font-medium text-muted">Target</label>
-          <input
+          <label htmlFor="target" className="mb-1.5 block text-xs font-medium text-muted">Targets</label>
+          <textarea
             id="target"
             value={target}
             onChange={(e) => setTarget(e.target.value)}
-            placeholder="e.g. example.com · 8.8.8.8"
-            className="input font-mono"
+            placeholder="example.com, example.org, 8.8.8.8"
+            rows={Math.min(8, Math.max(2, target.split("\n").length))}
+            className="input block font-mono"
             required
           />
-          <p className="mt-1.5 text-xs text-muted">A domain, hostname or IP address. From a CIDR range such as 192.168.1.0/24, only the typed address is scanned.</p>
+          <p className="mt-1.5 text-xs text-muted">Domains, hostnames or IP addresses, separated by commas or new lines. Up to {MAX_BATCH}, scanned one after another. From a CIDR range such as 192.168.1.0/24, only the typed address is scanned.</p>
         </div>
 
         <div>
@@ -153,7 +176,7 @@ function NewScanForm({ params }: { params: ReturnType<typeof useSearchParams> })
 
         <div className="flex gap-3">
           <button type="submit" disabled={loading || selected.length === 0} className="btn btn-primary flex-1">
-            {loading ? <><Spinner className="h-4 w-4" /> Starting…</> : "Launch scan"}
+            {loading ? <><Spinner className="h-4 w-4" /> Starting…</> : list.targets.length > 1 ? `Scan ${list.targets.length} targets` : "Launch scan"}
           </button>
           <Link href="/dashboard/scans" className="btn btn-ghost">Cancel</Link>
         </div>

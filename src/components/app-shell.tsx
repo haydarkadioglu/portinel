@@ -180,7 +180,7 @@ function QuickScan() {
         value={target}
         onChange={(e) => setTarget(e.target.value)}
         aria-label="Target to scan"
-        placeholder="Scan a target — IP or domain…"
+        placeholder="Scan a target — IP, domain or a comma-separated list…"
         className="input pl-9"
       />
     </form>
