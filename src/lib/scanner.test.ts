@@ -2,14 +2,15 @@
 import assert from "node:assert/strict";
 import net from "node:net";
 import { afterEach, test } from "node:test";
+import { outbound, type SafeFetchInit } from "./safe-net";
 import { probePort, probeWebIntel } from "./scanner";
 
-const realFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = realFetch; });
+const realFetch = outbound.fetch;
+afterEach(() => { outbound.fetch = realFetch; });
 
 type Handler = (path: string, headers: Headers) => Response;
 const serve = (h: Handler) => {
-  globalThis.fetch = (async (u: string | URL, o?: RequestInit) => h(new URL(String(u)).pathname, new Headers(o?.headers))) as typeof fetch;
+  outbound.fetch = async (u: string, o?: SafeFetchInit) => h(new URL(u).pathname, new Headers(o?.headers));
 };
 const html = (body: string, status = 200, headers = {}) => new Response(body, { status, headers: { "content-type": "text/html", ...headers } });
 const scan = () => probeWebIntel("https://site.example", "site.example");

@@ -15,6 +15,7 @@ import { db } from "@/db";
 import { mcpConnectors, mcpExecutions } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { logToSupabase } from "./supabase";
+import { discard, outbound } from "./safe-net";
 
 export interface McpTool {
   name: string;
@@ -100,12 +101,13 @@ function rpc(conn: ActiveConn, method: string, params?: unknown): Promise<unknow
     conn.pending.set(id, { resolve, reject, timer });
 
     const body = JSON.stringify({ jsonrpc: "2.0", id, method, params });
-    fetch(conn.postUrl, {
+    outbound.fetch(conn.postUrl, {
       method: "POST",
+      redirect: "follow",
       headers: { "content-type": "application/json" },
       body,
       signal: conn.abort.signal,
-    }).catch((e) => {
+    }).then(discard).catch((e) => {
       conn.pending.delete(id);
       clearTimeout(timer);
       reject(new Error(`MCP POST failed: ${e instanceof Error ? e.message : "network error"}`));
@@ -114,12 +116,13 @@ function rpc(conn: ActiveConn, method: string, params?: unknown): Promise<unknow
 }
 
 async function notify(conn: ActiveConn, method: string, params?: unknown): Promise<void> {
-  await fetch(conn.postUrl, {
+  await outbound.fetch(conn.postUrl, {
     method: "POST",
+    redirect: "follow",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", method, params }),
     signal: conn.abort.signal,
-  }).catch(() => {});
+  }).then(discard).catch(() => {});
 }
 
 // Background pump: route SSE message frames to pending JSON-RPC requests.
@@ -169,7 +172,8 @@ export async function connectMcp(connectorId: string, url: string, name: string)
   try {
     // Open the SSE channel (with a connect timeout so it never hangs).
     const connectTimeout = setTimeout(() => abort.abort(), 12000);
-    const response = await fetch(url, {
+    const response = await outbound.fetch(url, {
+      redirect: "follow",
       headers: { accept: "text/event-stream" },
       signal: abort.signal,
     });

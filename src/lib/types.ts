@@ -135,6 +135,8 @@ export interface SslResult {
   hostnameMismatch?: boolean;
   wildcard: boolean;
   weakConfigs: string[];
+  /** Deprecated version accepted besides the negotiated one. */
+  legacyTls?: string;
   score: number;
   grade: string;
 }

@@ -37,32 +37,37 @@ export function classifyTarget(raw: string): ParsedTarget["type"] | null {
 // Cloud metadata / link-local / loopback are blocked to prevent SSRF against
 // the hosting infrastructure. Private ranges are permitted (internal pentests).
 export function isSsrfBlocked(ip: string): boolean {
-  const ipStr = ipaddr.isValid(ip) ? ip : "";
-  if (!ipStr) return false;
-  const addr = ipaddr.parse(ipStr);
+  const bare = ip.replace(/%.*$/, ""); // drop an IPv6 zone such as fe80::1%eth0
+  if (!ipaddr.isValid(bare)) return false;
+  const addr = ipaddr.parse(bare);
   if (addr.kind === "ipv4") {
     const [o0, o1] = addr.octets;
     if (o0 === 169 && o1 === 254) return true; // link-local / cloud metadata
     if (o0 === 127) return true; // loopback
-    if (o0 === 0 && o1 === 0 && addr.octets[2] === 0 && addr.octets[3] === 0)
-      return true; // 0.0.0.0
-  } else if (addr.kind === "ipv6") {
-    const [g0] = addr.parts;
-    if (ipStr === "::1") return true; // IPv6 loopback
-    if (g0 === 0xfe80 || g0 === 0xfe90 || g0 === 0xfea0 || g0 === 0xfeb0)
-      return true; // fe80::/10 link-local
-    if ((g0 & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
-    if (g0 === 0x64 && addr.parts[1] === 0xff9b) return true; // 64:ff9b:: NAT64
+    if (o0 === 0) return true; // 0.0.0.0/8 reaches the local host
+    // Metadata services outside the link-local range: Alibaba, Azure, Oracle.
+    return ["100.100.100.200", "168.63.129.16", "192.0.0.192"].includes(addr.octets.join("."));
   }
-  return false;
+  const p = addr.parts;
+  const embedded = (hi: number, lo: number) => isSsrfBlocked([hi >> 8, hi & 255, lo >> 8, lo & 255].join("."));
+  if (p.slice(0, 7).every((g) => g === 0) && p[7] <= 1) return true; // :: and ::1
+  // IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d)
+  if (p.slice(0, 5).every((g) => g === 0) && (p[5] === 0xffff || p[5] === 0)) return embedded(p[6], p[7]);
+  if (p[0] === 0x2002) return embedded(p[1], p[2]); // 6to4
+  if ((p[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((p[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
+  return p[0] === 0x64 && p[1] === 0xff9b; // 64:ff9b:: NAT64
 }
 
-/** Check whether an HTTP(S) URL points at a blocked loopback/metadata/link-local host. */
+/**
+ * Check whether an HTTP(S) URL names a blocked loopback/metadata/link-local host.
+ * This does not resolve DNS: connect through safe-net.ts to have that checked.
+ */
 export function isUrlSsrfBlocked(rawUrl: string): boolean {
   try {
     const u = new URL(rawUrl);
     if (u.protocol !== "http:" && u.protocol !== "https:") return true;
-    const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    const host = u.hostname.replace(/^\[|\]$|\.$/g, "").toLowerCase();
     if (host === "localhost" || host.endsWith(".localhost") || host === "metadata.google.internal") {
       return true;
     }

@@ -8,6 +8,7 @@ import { db } from "@/db";
 import { webhooks } from "@/db/schema";
 import { eq, and, sql } from "drizzle-orm";
 import { isUrlSsrfBlocked } from "./validation";
+import { discard, outbound } from "./safe-net";
 import type { ScanRecord } from "./types";
 
 const UA = "Portinel-Webhook/1.0";
@@ -93,7 +94,7 @@ export async function fireWebhooksForScan(scan: ScanRecord): Promise<void> {
             const payload = buildPayload(scan, hook.url);
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(), 8000);
-            const res = await fetch(hook.url, {
+            const res = await outbound.fetch(hook.url, {
               method: "POST",
               headers: { "content-type": "application/json", "user-agent": UA },
               body: JSON.stringify(payload),
@@ -101,6 +102,7 @@ export async function fireWebhooksForScan(scan: ScanRecord): Promise<void> {
               signal: controller.signal,
             });
             clearTimeout(timeout);
+            discard(res);
             await db
               .update(webhooks)
               .set({

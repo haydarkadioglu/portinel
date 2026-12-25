@@ -14,10 +14,12 @@
 // Every probe is individually fault-tolerant: a failure is recorded as a
 // finding/error rather than aborting the whole scan.
 // ============================================================================
+import systemDns from "node:dns";
 import dns from "node:dns/promises";
 import net from "node:net";
 import tls from "node:tls";
-import { parseTarget, parsePorts, isUrlSsrfBlocked } from "./validation";
+import { parseTarget, parsePorts, isSsrfBlocked, isUrlSsrfBlocked } from "./validation";
+import { BlockedAddressError, discard, guardedLookup, outbound, readBody } from "./safe-net";
 import type {
   DnsRecord,
   Confidence,
@@ -229,6 +231,13 @@ async function resolveIps(host: string): Promise<string[]> {
   return [...(a ?? []), ...(aaaa ?? [])];
 }
 
+/** Names from the hosts file or a private DNS server, which public DNS cannot see. */
+function resolveLocally(host: string): Promise<string[]> {
+  return new Promise((resolve) =>
+    systemDns.lookup(host, { all: true }, (err, found) => resolve(err ? [] : found.map((a) => a.address))),
+  );
+}
+
 type Lookup<T> = { status: "ok"; records: T } | { status: "none" } | { status: "error"; reason: string };
 
 // "No such record" and "the lookup failed" are different facts. Only the first
@@ -331,6 +340,8 @@ type AxfrAttempt = { answered: boolean; transferred: boolean; count: number; nam
 
 function tryAxfrOnServer(domain: string, nsHost: string, timeoutMs = 4000): Promise<AxfrAttempt> {
   return new Promise((resolve) => {
+    // NS records belong to the target, so they may name any address.
+    if (isSsrfBlocked(nsHost)) return resolve({ answered: false, transferred: false, count: 0, names: [] });
     const txId = Math.floor(Math.random() * 0xffff);
     const socket = new net.Socket();
     let settled = false;
@@ -346,7 +357,7 @@ function tryAxfrOnServer(domain: string, nsHost: string, timeoutMs = 4000): Prom
     const deadline = setTimeout(finish, timeoutMs);
     socket.once("error", finish);
     socket.once("close", finish);
-    socket.connect(53, nsHost, () => socket.write(buildDnsAxfrQuery(domain, txId)));
+    socket.connect({ port: 53, host: nsHost, lookup: guardedLookup }, () => socket.write(buildDnsAxfrQuery(domain, txId)));
     socket.on("data", (chunk: Buffer) => {
       buf = Buffer.concat([buf, chunk]);
       const r = parseAxfr(buf, txId);
@@ -404,6 +415,7 @@ function buildProbe(port: number, host: string): Buffer | null {
 
 interface PortProbe { state: "open" | "closed" | "filtered"; banner?: string; id: ServiceId }
 
+/** `host` must already be checked when it is a literal address; names are checked here. */
 export function probePort(host: string, port: number, timeoutMs = 1500): Promise<PortProbe> {
   return new Promise((resolve) => {
     const socket = new net.Socket();
@@ -437,7 +449,7 @@ export function probePort(host: string, port: number, timeoutMs = 1500): Promise
     socket.once("error", (e: NodeJS.ErrnoException) =>
       done(connected ? "open" : e.code === "ECONNREFUSED" ? "closed" : "filtered"),
     );
-    socket.connect(port, host);
+    socket.connect({ port, host, lookup: guardedLookup });
   });
 }
 
@@ -479,6 +491,26 @@ async function probeTls(host: string, port: number): Promise<SslResult | { faile
   return { failed };
 }
 
+// The handshake above shows only the best version. A server that also completes
+// a TLS 1.0/1.1 handshake still accepts old clients; a failure proves nothing.
+export function acceptsLegacyTls(host: string, port: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    const socket = tls.connect(
+      {
+        host, port, ...(net.isIP(host) ? {} : { servername: host }), rejectUnauthorized: false, lookup: guardedLookup,
+        minVersion: "TLSv1", maxVersion: "TLSv1.1", ciphers: "DEFAULT:@SECLEVEL=0",
+      },
+      () => {
+        resolve(socket.getProtocol());
+        socket.destroy();
+      },
+    );
+    socket.setTimeout(4000, () => socket.destroy());
+    socket.once("error", () => resolve(null));
+    socket.once("close", () => resolve(null));
+  });
+}
+
 function tlsHandshake(host: string, port: number): Promise<SslResult | { failed: string }> {
   return new Promise((resolve) => {
     let settled = false;
@@ -489,7 +521,7 @@ function tlsHandshake(host: string, port: number): Promise<SslResult | { failed:
     };
     const socket = tls.connect(
       // SNI must be a hostname (RFC 6066); certificate problems are recorded, not fatal.
-      { host, port, ...(net.isIP(host) ? {} : { servername: host }), rejectUnauthorized: false },
+      { host, port, ...(net.isIP(host) ? {} : { servername: host }), rejectUnauthorized: false, lookup: guardedLookup },
       () => {
         try {
           const cert = socket.getPeerCertificate();
@@ -636,6 +668,9 @@ const SECURITY_HEADERS = [
   "cross-origin-opener-policy",
 ];
 
+const MAX_BODY_BYTES = 5_000_000;
+const decodeText = (data?: Buffer) => new TextDecoder().decode(data);
+
 async function probeHttp(baseUrl: string): Promise<HttpResult | null> {
   const t0 = Date.now();
   const scheme = baseUrl.startsWith("https") ? "https" : "http";
@@ -646,9 +681,10 @@ async function probeHttp(baseUrl: string): Promise<HttpResult | null> {
     if (isUrlSsrfBlocked(current)) return null;
     try {
       resp = await withTimeout(
-        fetch(current, {
+        outbound.fetch(current, {
           redirect: "manual",
           headers: { "User-Agent": UA, Accept: "text/html,application/json,*/*" },
+          signal: AbortSignal.timeout(14000),
         }),
         8000,
         null as Response | null,
@@ -661,6 +697,7 @@ async function probeHttp(baseUrl: string): Promise<HttpResult | null> {
     const location = resp.headers.get("location");
     if (status >= 300 && status < 400 && location) {
       redirects.push({ url: current, status, location });
+      discard(resp);
       try {
         current = new URL(location, current).href;
       } catch {
@@ -679,9 +716,9 @@ async function probeHttp(baseUrl: string): Promise<HttpResult | null> {
   let body = "";
   let bodyBytes = 0;
   try {
-    const text = await withTimeout(resp.text(), 6000, "");
-    bodyBytes = Buffer.byteLength(text);
-    body = text.slice(0, 200000);
+    const read = await withTimeout(readBody(resp, MAX_BODY_BYTES), 6000, null);
+    bodyBytes = read?.data.length ?? 0;
+    body = decodeText(read?.data).slice(0, 200000);
   } catch {
     /* ignore */
   }
@@ -722,11 +759,12 @@ async function probeHttp(baseUrl: string): Promise<HttpResult | null> {
 async function probeWaf(baseUrl: string): Promise<WafResult | null> {
   try {
     const resp = await withTimeout(
-      fetch(baseUrl, { redirect: "manual", headers: { "User-Agent": UA } }),
+      outbound.fetch(baseUrl, { redirect: "manual", headers: { "User-Agent": UA }, signal: AbortSignal.timeout(8000) }),
       8000,
       null as Response | null,
     );
     if (!resp) return null;
+    discard(resp);
     return detectEdge(headerMap(resp), parseCookies(resp.headers.getSetCookie()).map((c) => c.name));
   } catch {
     return null; // unreachable is not the same as "no WAF"
@@ -772,17 +810,20 @@ async function fetchPage(
     let current = url;
     for (let hop = 0; hop < 6; hop++) {
       if (isUrlSsrfBlocked(current)) return null;
-      const resp = await fetch(current, {
+      const resp = await outbound.fetch(current, {
         redirect: "manual",
         headers: { "User-Agent": UA, ...opts.headers },
         signal: AbortSignal.timeout(ms),
       });
       const location = resp.headers.get("location");
       if (resp.status >= 300 && resp.status < 400 && location) {
+        discard(resp);
         current = new URL(location, current).href;
         continue;
       }
-      const text = (await resp.text()).slice(0, opts.maxChars ?? 50000);
+      const maxChars = opts.maxChars ?? 50000;
+      // A UTF-8 character takes up to 3 bytes per UTF-16 unit.
+      const text = decodeText((await readBody(resp, maxChars * 3)).data).slice(0, maxChars);
       return { status: resp.status, text, contentType: resp.headers.get("content-type") || "", finalUrl: current, headers: headerMap(resp) };
     }
     return null;
@@ -794,9 +835,10 @@ async function fetchPage(
 // body is the proof that the method works.
 function traceEchoes(url: string): Promise<boolean> {
   return new Promise((resolve) => {
+    if (isUrlSsrfBlocked(url)) return resolve(false);
     const marker = randomHex(16);
     const client = url.startsWith("https") ? https : http;
-    const req = client.request(url, { method: "TRACE", headers: { "X-Portinel-Trace": marker }, timeout: 4000, rejectUnauthorized: false }, (res) => {
+    const req = client.request(url, { method: "TRACE", headers: { "X-Portinel-Trace": marker }, timeout: 4000, rejectUnauthorized: false, lookup: guardedLookup }, (res) => {
       let body = "";
       res.on("data", (d) => { if (body.length < 8192) body += d; });
       res.on("end", () => resolve(res.statusCode === 200 && body.includes(marker)));
@@ -878,11 +920,12 @@ export async function probeWebIntel(baseUrl: string, domain: string): Promise<We
   // --- HTTP allowed methods (via OPTIONS) ---
   try {
     const optsResp = await withTimeout(
-      fetch(baseUrl, { method: "OPTIONS", headers: { "User-Agent": UA } }),
+      outbound.fetch(baseUrl, { method: "OPTIONS", redirect: "follow", headers: { "User-Agent": UA }, signal: AbortSignal.timeout(6000) }),
       6000,
       null as Response | null,
     );
     if (optsResp) {
+      discard(optsResp);
       const allow = optsResp.headers.get("allow");
       if (allow) web.allowedMethods = allow.split(",").map((m) => m.trim().toUpperCase()).filter(Boolean);
       if (web.allowedMethods.includes("TRACE")) web.traceConfirmed = await traceEchoes(baseUrl);
@@ -973,10 +1016,11 @@ export async function probeWebIntel(baseUrl: string, domain: string): Promise<We
 
   // --- Favicon hash (mmh3-style via md5 for fingerprinting) ---
   try {
-    const fav = await withTimeout(fetch(`${baseUrl}/favicon.ico`, { headers: { "User-Agent": UA } }), 5000, null as Response | null);
-    if (fav && fav.ok) {
-      const buf = Buffer.from(await fav.arrayBuffer());
-      web.faviconHash = createHash("md5").update(buf).digest("hex");
+    const fav = await outbound.fetch(`${baseUrl}/favicon.ico`, { redirect: "follow", headers: { "User-Agent": UA }, signal: AbortSignal.timeout(5000) });
+    if (!fav.ok) discard(fav);
+    else {
+      const { data, truncated } = await readBody(fav, 1_000_000);
+      if (!truncated) web.faviconHash = createHash("md5").update(data).digest("hex");
     }
   } catch {
     /* ignore */
@@ -1370,11 +1414,19 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
   else if (t.type === "cidr") ipAddresses = t.cidrIps ?? [];
   else {
     ipAddresses = await resolveIps(t.host);
+    if (ipAddresses.length === 0) ipAddresses = await resolveLocally(t.host);
+    // parseTarget only sees the name. Later connections check again (safe-net).
+    if (ipAddresses.some(isSsrfBlocked)) throw new BlockedAddressError(t.host);
     if (ipAddresses.length === 0)
       errors.push(`Could not resolve ${t.host} to any IP address.`);
   }
   const connectHost = ipAddresses[0] || t.host;
   const domain = t.type === "domain" || t.type === "hostname" ? t.host : undefined;
+  const webHost = domain ?? (t.type === "ip" ? t.value : undefined);
+  // parseTarget drops the prefix length, so say that the rest was not tested.
+  const prefix = /^[\d.]+\/(\d{1,2})$/.exec(target.trim())?.[1];
+  if (prefix && prefix !== "32")
+    errors.push(`Only ${connectHost} was scanned. Ranges are not supported yet, so the other addresses in ${target.trim()} were not tested.`);
 
   // DNS records
   const dnsRecords: DnsRecord[] = [];
@@ -1484,7 +1536,18 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
     for (const port of [...tlsCandidates].slice(0, 4)) {
       probes++;
       const ssl = await probeTls(domain || connectHost, port);
-      if (!("failed" in ssl)) sslResults.push(ssl);
+      if (!("failed" in ssl)) {
+        if (!/^TLSv1(\.1)?$/.test(ssl.tlsVersion)) {
+          const legacy = await acceptsLegacyTls(domain || connectHost, port);
+          if (legacy) {
+            ssl.legacyTls = legacy;
+            ssl.weakConfigs.push(`Still accepts ${legacy}`);
+            ssl.score = Math.max(0, ssl.score - 10);
+            ssl.grade = gradeFromScore(ssl.score);
+          }
+        }
+        sslResults.push(ssl);
+      }
       else if (ssl.failed !== "ECONNREFUSED")
         errors.push(`TLS check on port ${port} could not be completed (${ssl.failed}); its certificate was not assessed.`);
     }
@@ -1492,32 +1555,32 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
 
   // HTTP
   const httpResults: HttpResult[] = [];
-  if (cap.http && domain) {
+  if (cap.http && webHost) {
     emit("http", "Testing HTTP→HTTPS redirect, HSTS, CSP, cookies & tech stack", 68);
     for (const scheme of ["https", "http"] as const) {
       probes++;
-      const res = await probeHttp(`${scheme}://${domain}`);
+      const res = await probeHttp(`${scheme}://${webHost}`);
       if (res) httpResults.push(res);
-      else errors.push(`${scheme}://${domain} did not answer or its certificate was rejected; checks that need it were skipped.`);
+      else errors.push(`${scheme}://${webHost} did not answer or its certificate was rejected; checks that need it were skipped.`);
     }
   }
 
   // WAF / CDN detection
   let waf: WafResult | null = null;
-  if (cap.waf && domain) {
+  if (cap.waf && webHost) {
     emit("waf", "Fingerprinting WAF / CDN headers & cookies", 74);
     probes++;
     const scheme = httpResults.find((h) => h.scheme === "https") ? "https" : "http";
-    waf = await probeWaf(`${scheme}://${domain}`);
+    waf = await probeWaf(`${scheme}://${webHost}`);
   }
 
   // Web intelligence (robots, sitemap, dirs, CORS, source disclosure…)
   let web: WebIntel = structuredClone(EMPTY_WEB);
-  if (cap.web && domain) {
+  if (cap.web && webHost) {
     emit("web", "Probing sensitive paths (.env, .git, backups), robots.txt, CORS, JS secrets & source maps", 78);
     probes += 30;
     const scheme = httpResults.find((h) => h.scheme === "https") ? "https" : "http";
-    web = await probeWebIntel(`${scheme}://${domain}`, domain);
+    web = await probeWebIntel(`${scheme}://${webHost}`, webHost);
   }
 
   // Subdomains
@@ -1632,6 +1695,8 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
       tlsFinding({ severity: s.port === 443 ? "high" : "low", cvss: s.port === 443 ? 7.4 : 3.1, title: `TLS certificate hostname mismatch (${at})`, description: `The certificate is issued for ${s.san.slice(0, 6).join(", ") || s.subjectCN}, which does not cover ${s.host}.`, fix: `Install a certificate whose SAN includes ${s.host}.`, impact: "Browsers and strict clients reject the connection.", evidence: `Host: ${s.host} | CN: ${s.subjectCN} | SAN: ${s.san.slice(0, 10).join(", ") || "none"}` });
     if (s.tlsVersion === "TLSv1" || s.tlsVersion === "TLSv1.1")
       tlsFinding({ severity: "medium", title: `Deprecated TLS version (${s.tlsVersion})`, description: `The best version the server agreed to is ${s.tlsVersion}.`, fix: "Enable TLS 1.2 and 1.3, and disable older versions.", evidence: `Negotiated: ${s.tlsVersion} / ${s.cipherName}` });
+    else if (s.legacyTls)
+      tlsFinding({ severity: "low", title: `Old TLS version still accepted (${s.legacyTls})`, description: `Modern clients get ${s.tlsVersion}, but the server also completes a ${s.legacyTls} handshake.`, fix: "Disable TLS 1.0 and 1.1.", evidence: `Second handshake limited to TLS 1.1 and below succeeded with ${s.legacyTls}` });
     const cipher = classifyCipher(s.cipherName, s.tlsVersion, s.cipherBits);
     if (cipher)
       tlsFinding({ severity: cipher.severity, title: `Weak TLS cipher on port ${s.port}`, description: `${cipher.reason}.`, fix: "Prefer ECDHE suites with AES-GCM or ChaCha20-Poly1305.", evidence: `Negotiated: ${s.cipherName} (${s.cipherBits || "?"} bits, ${s.tlsVersion})` });
@@ -1647,10 +1712,11 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
   });
   const onTarget = (url: string) => {
     const h = new URL(url).hostname;
-    return !!domain && (h === domain || h === `www.${domain}` || `www.${h}` === domain);
+    return !!webHost && (h === webHost || h === `www.${webHost}` || `www.${h}` === webHost);
   };
   const plainHttp = httpResults.find((h) => h.scheme === "http");
-  if (plainHttp && plainHttp.statusCode < 300 && !plainHttp.finalUrl.startsWith("https://"))
+  // Certificates and HSTS are for names, so a bare IP is not expected to have them.
+  if (domain && plainHttp && plainHttp.statusCode < 300 && !plainHttp.finalUrl.startsWith("https://"))
     report({
       severity: "medium", category: "misconfig", title: "HTTP does not redirect to HTTPS",
       description: "Content is served over unencrypted HTTP without sending visitors to HTTPS.",
@@ -1672,7 +1738,7 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
     const csp = primaryHttp.headers["content-security-policy"] || "";
     const method = `Read the response headers of ${describe(primaryHttp)}.`;
     const missing: string[] = [];
-    if (isHttps && !primaryHttp.securityHeaders["strict-transport-security"]) missing.push("Strict-Transport-Security");
+    if (domain && isHttps && !primaryHttp.securityHeaders["strict-transport-security"]) missing.push("Strict-Transport-Security");
     if (primaryHttp.isHtml && !primaryHttp.securityHeaders["content-security-policy"]) missing.push("Content-Security-Policy");
     if (primaryHttp.isHtml && !primaryHttp.securityHeaders["x-frame-options"] && !/frame-ancestors\s/i.test(csp)) missing.push("X-Frame-Options / frame-ancestors");
     if (!/nosniff/i.test(primaryHttp.headers["x-content-type-options"] || "")) missing.push("X-Content-Type-Options");
@@ -1765,7 +1831,7 @@ export async function runScan(params: RunScanParams): Promise<RawScanData> {
       fix: "Compare Origin with a strict allow-list.",
       evidence: `Origin: ${web.cors.origin} → Access-Control-Allow-Origin: ${web.cors.origin}${web.cors.credentials ? " + Access-Control-Allow-Credentials: true" : ""}`,
       method: "Sent GET requests with two different random origins; both were echoed back.",
-      proof: { request: "GET / with a random Origin (sent twice)", response: `Access-Control-Allow-Origin: ${web.cors.origin}`, checks: ["Two unrelated random origins were both accepted"], reproduce: `curl -sSI -H ${shellQuote(`Origin: ${web.cors.origin}`)} ${shellQuote(`https://${domain}/`)}` },
+      proof: { request: "GET / with a random Origin (sent twice)", response: `Access-Control-Allow-Origin: ${web.cors.origin}`, checks: ["Two unrelated random origins were both accepted"], reproduce: `curl -sSI -H ${shellQuote(`Origin: ${web.cors.origin}`)} ${shellQuote(`https://${webHost}/`)}` },
     });
   if (web.traceConfirmed)
     report({ severity: "low", category: "misconfig", title: "HTTP TRACE is enabled", description: "The server echoes requests back, including headers.", fix: "Disable the TRACE method.", evidence: "A random header value sent with TRACE came back in the body", method: "Sent a TRACE request with a random marker and found the marker in the response." });
